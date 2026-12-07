@@ -27,7 +27,7 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         manager = EscalationManager(
-            settings=settings or Settings(),
+            settings=settings or Settings(_env_file=None),
             emit_callback=emit,
             request_vlm_callback=request_vlm,
             snapshot_provider=lambda: snapshot,
@@ -36,6 +36,7 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_simulated_fall_never_calls_external_provider(self):
         settings = Settings(
+            _env_file=None,
             alert_webhook_url="https://example.invalid/webhook",
             twilio_account_sid="AC_TEST",
             twilio_auth_token="TEST_TOKEN",
@@ -76,7 +77,7 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
         await manager.close()
 
     async def test_webhook_acceptance_is_reported_and_payload_is_bounded_to_one_snapshot(self):
-        settings = Settings(alert_webhook_url="https://example.invalid/webhook")
+        settings = Settings(_env_file=None, alert_webhook_url="https://example.invalid/webhook")
         manager, events = self.create_manager(settings, snapshot=b"sample-jpeg")
         response = Mock()
         response.raise_for_status = Mock()
