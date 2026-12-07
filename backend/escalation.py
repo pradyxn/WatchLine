@@ -41,6 +41,8 @@ class EscalationEvent:
     countdown_sec: Optional[int] = None
     speak_text: Optional[str] = None
     listen_sec: Optional[int] = None
+    dispatch_status: Optional[str] = None
+    simulated: bool = False
 
     def to_ws_dict(self) -> dict:
         return {
@@ -50,6 +52,8 @@ class EscalationEvent:
             "countdown_sec": self.countdown_sec,
             "speak_text": self.speak_text,
             "listen_sec": self.listen_sec,
+            "dispatch_status": self.dispatch_status,
+            "simulated": self.simulated,
         }
 
 
@@ -75,6 +79,7 @@ class EscalationManager:
 
         self.latest_scores: Dict[str, float] = {}
         self.latest_narrative: str = ""
+        self.simulation_mode: bool = False
 
         self._review_task: Optional[asyncio.Task] = None
         self._escalation_task: Optional[asyncio.Task] = None
@@ -92,19 +97,19 @@ class EscalationManager:
             STATE_VOICE_ESCALATION,
         )
 
-    def _cancel_timers(self) -> None:
-        if self._review_task and not self._review_task.done():
-            self._review_task.cancel()
+    async def _cancel_timers(self) -> None:
+        current = asyncio.current_task()
+        tasks = (self._review_task, self._escalation_task, self._dispatch_task)
         self._review_task = None
-
-        if self._escalation_task and not self._escalation_task.done():
-            self._escalation_task.cancel()
         self._escalation_task = None
-
-        if self._dispatch_task and not self._dispatch_task.done():
-            self._dispatch_task.cancel()
         self._dispatch_task = None
         self.countdown_sec = None
+        pending = [task for task in tasks if task is not None and task is not current]
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def close(self) -> None:
         tasks = (
@@ -127,7 +132,7 @@ class EscalationManager:
             )
 
     async def reset(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_MONITORING
         self.consecutive_fall_count = 0
         self.dismissed_cooldown_until = 0.0
@@ -148,7 +153,9 @@ class EscalationManager:
         scores_ui: Dict[str, float],
         narrative: str,
         now_mono: Optional[float] = None,
+        simulated: bool = False,
     ) -> None:
+        self.simulation_mode = bool(simulated)
         now = now_mono if now_mono is not None else time.monotonic()
         self.latest_scores = scores_ui
         self.latest_narrative = narrative
