@@ -522,6 +522,10 @@ import { drawContainedFrame } from "./camera-framing.mjs";
         }
       } else if (msg.type === "vlm_result") {
         hasNarrative = true;
+        if (String(msg.narrative || "").startsWith("SIMULATED FALL EVENT")) {
+          isSimulatedMode = true;
+          modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
+        }
         narrativeTextEl.textContent = msg.narrative || "NO SUMMARY AVAILABLE.";
         narrativeTextEl.classList.remove("is-muted");
         metricCostEl.textContent = formatCost(msg.cost_usd, msg.cost_uncertain);
