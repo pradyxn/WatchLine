@@ -1,4 +1,8 @@
-import { drawContainedFrame } from "./camera-framing.mjs";
+import {
+  drawContainedFrame,
+  cameraErrorMessage,
+  cameraPreviewState,
+} from "./camera-framing.mjs";
 
 (() => {
   "use strict";
@@ -617,19 +621,6 @@ import { drawContainedFrame } from "./camera-framing.mjs";
     }
   }
 
-  function cameraErrorMessage(error) {
-    const name = error?.name || "UnknownError";
-    const messages = {
-      NotAllowedError: "Camera permission was denied. Allow camera access for this local site in your browser settings, then try START again.",
-      NotFoundError: "No camera was found. Connect a camera and refresh the device list.",
-      NotReadableError: "The camera is busy or unavailable. Close other apps using it, then try again.",
-      OverconstrainedError: "The selected camera cannot provide the requested video mode. Choose another camera.",
-      SecurityError: "Camera access is blocked. Open WatchLine from http://localhost or another secure context.",
-      AbortError: "Camera startup was interrupted. Check the connection and try again.",
-    };
-    return messages[name] || `Camera startup failed (${name}). Check browser permissions and whether another app is using the camera.`;
-  }
-
   function showCameraError(message) {
     narrativeTextEl.textContent = message.toUpperCase();
     narrativeTextEl.classList.remove("is-muted");
@@ -688,10 +679,29 @@ import { drawContainedFrame } from "./camera-framing.mjs";
 
   function syncCameraOptions() {
     const showFullFrame = fullFrameToggleEl.checked;
-    cameraPaneEl.classList.toggle("is-full-frame", showFullFrame);
-    cameraPaneEl.classList.toggle("is-cropped", !showFullFrame);
-    cameraPaneEl.classList.toggle("is-unmirrored", !mirrorPreviewToggleEl.checked);
-    cameraDiagnostics.preview_framing = showFullFrame ? "full frame" : "fill preview (edges may be cropped)";
+    const preview = cameraPreviewState(
+      showFullFrame,
+      mirrorPreviewToggleEl.checked
+    );
+    cameraPaneEl.classList.toggle(
+      "is-full-frame",
+      preview.framingClass === "is-full-frame"
+    );
+    cameraPaneEl.classList.toggle(
+      "is-cropped",
+      preview.framingClass === "is-cropped"
+    );
+    cameraPaneEl.classList.toggle(
+      "is-mirrored",
+      preview.mirrorClass === "is-mirrored"
+    );
+    cameraPaneEl.classList.toggle(
+      "is-unmirrored",
+      preview.mirrorClass === "is-unmirrored"
+    );
+    cameraDiagnostics.preview_framing = showFullFrame
+      ? "full frame"
+      : "fill preview (edges may be cropped)";
     cameraDiagnostics.preview_mirrored = mirrorPreviewToggleEl.checked;
     publishClientDiagnostics();
   }
