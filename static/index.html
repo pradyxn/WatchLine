@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fall Detection &amp; Activity Telemetry</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@500&family=JetBrains+Mono:wght@400;500;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="split-viewport">
+    <!-- Top Half (45vh): Live Camera Feed -->
+    <section class="camera-pane">
+      <video id="cameraVideo" autoplay playsinline muted></video>
+      <canvas id="samplerCanvas" width="640" height="360" hidden></canvas>
+
+      <div class="control-pill" role="toolbar" aria-label="Monitoring controls">
+        <button id="btnStartStop" type="button" class="pill-btn">START</button>
+        <button id="btnSimFall" type="button" class="pill-btn">SIMULATE FALL</button>
+        <button id="btnReset" type="button" class="pill-btn">RESET</button>
+      </div>
+
+      <div id="voiceCaption" class="voice-caption" aria-live="polite" hidden></div>
+      <details class="diagnostics-panel">
+        <summary>DIAGNOSTICS</summary>
+        <pre id="diagnosticsOutput">Waiting for runtime diagnostics...</pre>
+      </details>
+    </section>
+
+    <!-- Bottom Half (55vh): Pure Black Monospace Telemetry Dashboard -->
+    <main class="telemetry-pane">
+      <div class="narrative-banner">
+        <p id="narrativeText" class="narrative-text is-muted">AWAITING CAMERA STREAM...</p>
+      </div>
+
+      <div class="telemetry-strip">
+        <div class="metric-col">
+          <span class="metric-label">TIME</span>
+          <span id="metricTime" class="metric-value">000 S</span>
+        </div>
+        <div class="metric-col">
+          <span class="metric-label">FRAMES</span>
+          <span id="metricFrames" class="metric-value">0000</span>
+        </div>
+        <div class="metric-col">
+          <span class="metric-label">EST. COST / USD</span>
+          <span id="metricCost" class="metric-value">$0.000000</span>
+        </div>
+      </div>
+
+      <div id="barsContainer" class="bars-container" aria-label="Activity confidence rankings">
+        <!-- 8 persistent DOM rows created once in app.js -->
+      </div>
+
+      <footer class="footer-diagnostic">
+        <span id="footerText" class="footer-text">IDLE / 0 MS</span>
+      </footer>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

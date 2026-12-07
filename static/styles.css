@@ -1,0 +1,334 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background-color: #000000;
+  color: #ededed;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+.split-viewport {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Top Half: 45vh Live Camera Feed */
+.camera-pane {
+  position: relative;
+  width: 100%;
+  height: 45vh;
+  background-color: #080808;
+  overflow: hidden;
+  border-bottom: 1px solid #1f1f1f;
+}
+
+#cameraVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  display: block;
+}
+
+.control-pill {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  z-index: 10;
+}
+
+.pill-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ededed;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.pill-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.pill-btn.is-active {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+  font-weight: 700;
+}
+
+.voice-caption {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(86%, 720px);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
+  z-index: 10;
+  pointer-events: none;
+}
+
+.diagnostics-panel {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 11;
+  max-width: min(440px, 85vw);
+  color: #d7d7d7;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.diagnostics-panel summary {
+  width: fit-content;
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  cursor: pointer;
+  list-style: none;
+}
+
+.diagnostics-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.diagnostics-panel[open] {
+  width: min(440px, 85vw);
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.9);
+}
+
+.diagnostics-panel[open] summary {
+  margin-bottom: 6px;
+}
+
+#diagnosticsOutput {
+  max-height: 38vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+/* Bottom Half: 55vh Pure Black Monospace Telemetry Dashboard */
+.telemetry-pane {
+  position: relative;
+  width: 100%;
+  height: 55vh;
+  background-color: #000000;
+  padding: 14px 24px 34px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-transform: uppercase;
+}
+
+/* 1. Narrative Status Banner */
+.narrative-banner {
+  height: calc(13px * 1.45 * 3);
+  min-height: calc(13px * 1.45 * 3);
+  max-height: calc(13px * 1.45 * 3);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+}
+
+.narrative-text {
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: #ededed;
+  letter-spacing: 0.02em;
+  word-break: break-word;
+}
+
+.narrative-text.is-muted {
+  color: #888888;
+  animation: pulseMuted 1.4s ease-in-out infinite;
+}
+
+@keyframes pulseMuted {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 2. Three-Column Telemetry Strip */
+.telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid #1f1f1f;
+  border-bottom: 1px solid #1f1f1f;
+}
+
+.metric-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  border-right: 1px solid #1f1f1f;
+}
+
+.metric-col:first-child {
+  padding-left: 0;
+}
+
+.metric-col:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.metric-label {
+  font-size: 10px;
+  color: #777777;
+  letter-spacing: 0.08em;
+}
+
+.metric-value {
+  font-size: 18px;
+  font-weight: 500;
+  color: #ffffff;
+  letter-spacing: 0.03em;
+}
+
+/* 3. Dynamic Ranked Confidence Bars (All 8 Classes) */
+.bars-container {
+  position: relative;
+  width: 100%;
+  height: 282px; /* 8 rows * 30px + 7 gaps * 6px */
+  flex-shrink: 0;
+}
+
+.bar-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 30px;
+  background-color: #141414;
+  overflow: hidden;
+  will-change: transform;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease;
+}
+
+.bar-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 0%;
+  background-color: #3a3a3a;
+  transition: width 320ms ease, background-color 200ms ease;
+}
+
+.bar-label {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: #ededed;
+  white-space: nowrap;
+}
+
+/* Highest-ranked normal class (rank 0) */
+.bar-row.is-top {
+  background-color: #141414;
+}
+
+.bar-row.is-top .bar-fill {
+  background-color: #ffffff;
+}
+
+.bar-row.is-top .bar-label {
+  color: #ffffff;
+  font-weight: 700;
+  mix-blend-mode: difference;
+}
+
+/* Active Fall Alert state */
+.bar-row.is-alert {
+  background-color: #2a0b0b;
+}
+
+.bar-row.is-alert .bar-fill {
+  background-color: #d92b2b;
+}
+
+.bar-row.is-alert .bar-label {
+  color: #ffffff;
+  font-weight: 700;
+  mix-blend-mode: normal;
+}
+
+/* 4. Footer Diagnostic Line (Pinned Bottom-Left) */
+.footer-diagnostic {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+}
+
+.footer-text {
+  font-size: 11px;
+  color: #999999;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
