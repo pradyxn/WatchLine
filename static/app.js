@@ -1,3 +1,5 @@
+import { drawContainedFrame } from "./camera-framing.mjs";
+
 (() => {
   "use strict";
 
@@ -24,6 +26,11 @@
   const btnSimFall = document.getElementById("btnSimFall");
   const btnReset = document.getElementById("btnReset");
   const voiceCaptionEl = document.getElementById("voiceCaption");
+  const cameraPaneEl = document.getElementById("cameraPane");
+  const cameraSelectEl = document.getElementById("cameraSelect");
+  const fullFrameToggleEl = document.getElementById("fullFrameToggle");
+  const mirrorPreviewToggleEl = document.getElementById("mirrorPreviewToggle");
+  const modeStatusEl = document.getElementById("modeStatus");
 
   const narrativeTextEl = document.getElementById("narrativeText");
   const metricTimeEl = document.getElementById("metricTime");
@@ -59,12 +66,33 @@
     last_recognition_error: "",
   };
   let serverDiagnostics = null;
+  const cameraDiagnostics = {
+    camera_width: 0,
+    camera_height: 0,
+    outgoing_width: canvasEl.width,
+    outgoing_height: canvasEl.height,
+    content_width: 0,
+    content_height: 0,
+    preview_framing: "full frame",
+    preview_mirrored: true,
+    selected_camera_label: "default camera",
+  };
+  let activeCameraId = "";
+  let reconnectTimerId = null;
+  let voiceGeneration = 0;
+  let isSimulatedMode = false;
 
   function renderDiagnostics() {
     const vision = (serverDiagnostics && serverDiagnostics.vision) || {};
     const gemini = (serverDiagnostics && serverDiagnostics.gemini) || {};
     const val = (value) => (value === undefined || value === null ? "n/a" : value);
     diagnosticsOutputEl.textContent = [
+      "CAMERA",
+      `Camera source: ${val(cameraDiagnostics.camera_width)} x ${val(cameraDiagnostics.camera_height)}`,
+      `Outgoing frame: ${val(cameraDiagnostics.outgoing_width)} x ${val(cameraDiagnostics.outgoing_height)}`,
+      `Frame content: ${val(cameraDiagnostics.content_width)} x ${val(cameraDiagnostics.content_height)}`,
+      `Preview: ${cameraDiagnostics.preview_framing}; mirrored: ${cameraDiagnostics.preview_mirrored}; device: ${cameraDiagnostics.selected_camera_label}`,
+      "",
       "VISION",
       `Frames received / decoded: ${val(vision.frames_received)} / ${val(vision.frames_decoded)}`,
       `MediaPipe initialized: ${val(vision.model_initialized)}`,
@@ -89,7 +117,7 @@
 
   function publishClientDiagnostics() {
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "client_diagnostics", ...voiceDiagnostics }));
+      ws.send(JSON.stringify({ type: "client_diagnostics", ...voiceDiagnostics, ...cameraDiagnostics }));
     }
     renderDiagnostics();
   }
@@ -235,6 +263,7 @@
   }
 
   function stopAllVoice() {
+    voiceGeneration += 1;
     stopListening();
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -265,14 +294,6 @@
         last_recognition_error: `SpeechRecognition is unavailable in ${browserName}; use Chrome or Edge.`,
       });
       showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. USE CHROME OR EDGE.`);
-      return;
-    }
-
-    if (voiceDiagnostics.microphone_permission !== "granted") {
-      setVoiceDiagnostics({
-        stt_status: "microphone unavailable",
-        last_recognition_error: "Microphone access was not granted.",
-      });
       return;
     }
 
@@ -312,6 +333,7 @@
         const permissionError = error === "not-allowed" || error === "service-not-allowed";
         setVoiceDiagnostics({
           stt_status: `error: ${error}`,
+          microphone_permission: permissionError ? "denied" : voiceDiagnostics.microphone_permission,
           last_recognition_error: error,
         });
         if (permissionError) {
@@ -364,8 +386,9 @@
   }
 
   function speakAndMaybeListen(speakText, listenSec) {
-    // Half-duplex rule: abort STT before TTS speaks
+    // Half-duplex rule: abort STT before TTS speaks.
     stopListening();
+    const generation = ++voiceGeneration;
     setVoiceDiagnostics({
       tts_finished_at_ms: null,
       stt_started_at_ms: null,
@@ -382,6 +405,7 @@
     showCaption(speakText, listenSec ? null : 4500);
 
     const onSpeechFinished = (status = "finished") => {
+      if (generation !== voiceGeneration) return;
       setVoiceDiagnostics({
         tts_status: status,
         tts_finished_at_ms: performance.now(),
@@ -389,8 +413,9 @@
       if (listenSec && listenSec > 0) {
         setVoiceDiagnostics({ stt_status: "waiting for 300 ms audio tail" });
         tailTimerId = setTimeout(() => {
-          startListening(listenSec);
-        }, 300); // 300ms acoustic tail delay
+          if (generation === voiceGeneration && running) startListening(listenSec);
+          tailTimerId = null;
+        }, 300); // Required 300 ms acoustic tail delay
       }
     };
 
@@ -433,13 +458,14 @@
       return;
     }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+    ws = socket;
 
-    ws.onopen = () => {
+    socket.onopen = () => {
       publishClientDiagnostics();
     };
 
-    ws.onmessage = (event) => {
+    socket.onmessage = (event) => {
       let msg;
       try {
         msg = JSON.parse(event.data);
@@ -509,6 +535,12 @@
         narrativeTextEl.textContent = `${String(msg.area || "SYSTEM").toUpperCase()} ERROR: ${msg.error}`;
         narrativeTextEl.classList.remove("is-muted");
       } else if (msg.type === "escalation_update") {
+        if (msg.simulated) {
+          isSimulatedMode = true;
+          modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
+        } else if (msg.dispatch_status) {
+          modeStatusEl.textContent = `ALERT: ${String(msg.dispatch_status).replaceAll("_", " ")}`;
+        }
         escalationState = msg.state || "MONITORING";
         alertActive = Boolean(msg.alert_active);
         renderBars(currentScores);
@@ -521,14 +553,18 @@
       }
     };
 
-    ws.onclose = () => {
+    socket.onclose = () => {
+      if (ws === socket) ws = null;
       setVoiceDiagnostics({ stt_status: running ? voiceDiagnostics.stt_status : "idle" });
-      if (running) {
-        setTimeout(connectWebSocket, 1000);
+      if (running && !reconnectTimerId) {
+        reconnectTimerId = setTimeout(() => {
+          reconnectTimerId = null;
+          if (running) connectWebSocket();
+        }, 1000);
       }
     };
 
-    ws.onerror = () => {
+    socket.onerror = () => {
       narrativeTextEl.textContent = "WEBSOCKET CONNECTION ERROR. CHECK SERVER STATUS.";
       narrativeTextEl.classList.remove("is-muted");
     };
@@ -536,86 +572,240 @@
 
   function captureAndSendFrame() {
     if (!running || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (videoEl.readyState < 2) return;
+    if (videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return;
 
-    ctx.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
-    const dataUrl = canvasEl.toDataURL("image/jpeg", 0.75);
-    const jpegB64 = dataUrl.split(",", 2)[1];
-    ws.send(
-      JSON.stringify({
-        type: "frame",
-        jpeg_b64: jpegB64,
-        client_ts: Date.now() / 1000,
-      })
-    );
+    try {
+      const frameInfo = drawContainedFrame(ctx, videoEl, canvasEl);
+      const changed =
+        cameraDiagnostics.camera_width !== frameInfo.source_width ||
+        cameraDiagnostics.camera_height !== frameInfo.source_height ||
+        cameraDiagnostics.content_width !== frameInfo.content_width ||
+        cameraDiagnostics.content_height !== frameInfo.content_height;
+      Object.assign(cameraDiagnostics, frameInfo);
+      if (changed) publishClientDiagnostics();
+
+      const dataUrl = canvasEl.toDataURL("image/jpeg", 0.75);
+      const jpegB64 = dataUrl.split(",", 2)[1];
+      ws.send(
+        JSON.stringify({
+          type: "frame",
+          jpeg_b64: jpegB64,
+          client_ts: Date.now() / 1000,
+        })
+      );
+    } catch (err) {
+      showCameraError(`Frame capture failed: ${String(err.message || err)}`);
+    }
+  }
+
+  function cameraErrorMessage(error) {
+    const name = error?.name || "UnknownError";
+    const messages = {
+      NotAllowedError: "Camera permission was denied. Allow camera access for this local site in your browser settings, then try START again.",
+      NotFoundError: "No camera was found. Connect a camera and refresh the device list.",
+      NotReadableError: "The camera is busy or unavailable. Close other apps using it, then try again.",
+      OverconstrainedError: "The selected camera cannot provide the requested video mode. Choose another camera.",
+      SecurityError: "Camera access is blocked. Open WatchLine from http://localhost or another secure context.",
+      AbortError: "Camera startup was interrupted. Check the connection and try again.",
+    };
+    return messages[name] || `Camera startup failed (${name}). Check browser permissions and whether another app is using the camera.`;
+  }
+
+  function showCameraError(message) {
+    narrativeTextEl.textContent = message.toUpperCase();
+    narrativeTextEl.classList.remove("is-muted");
+    modeStatusEl.textContent = "CAMERA ERROR";
+    cameraDiagnostics.selected_camera_label = message;
+    publishClientDiagnostics();
+  }
+
+  function cameraConstraints(deviceId = activeCameraId) {
+    const video = {
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 },
+    };
+    if (deviceId) video.deviceId = { exact: deviceId };
+    return { video, audio: false };
+  }
+
+  async function refreshCameraList(preferredId = activeCameraId) {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      cameraSelectEl.disabled = true;
+      cameraDiagnostics.selected_camera_label = "camera selection unavailable";
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter((device) => device.kind === "videoinput");
+      const currentTrack = mediaStream?.getVideoTracks?.()[0];
+      const currentId = currentTrack?.getSettings?.().deviceId || "";
+      const selectedId = preferredId || currentId;
+      const options = [new Option("Default camera", "")];
+      cameras.forEach((device, index) => {
+        options.push(new Option(device.label || `Camera ${index + 1}`, device.deviceId));
+      });
+      cameraSelectEl.replaceChildren(...options);
+      cameraSelectEl.disabled = cameras.length < 2;
+      if (selectedId && cameras.some((device) => device.deviceId === selectedId)) {
+        cameraSelectEl.value = selectedId;
+        activeCameraId = selectedId;
+      } else {
+        cameraSelectEl.value = "";
+        if (!preferredId) activeCameraId = "";
+      }
+      if (currentTrack) {
+        cameraDiagnostics.selected_camera_label = currentTrack.label || cameraSelectEl.selectedOptions[0]?.textContent || "camera";
+      } else {
+        cameraDiagnostics.selected_camera_label = cameraSelectEl.selectedOptions[0]?.textContent || "default camera";
+      }
+      renderDiagnostics();
+    } catch (error) {
+      cameraSelectEl.disabled = true;
+      cameraDiagnostics.selected_camera_label = "camera list unavailable";
+      renderDiagnostics();
+    }
+  }
+
+  function syncCameraOptions() {
+    const showFullFrame = fullFrameToggleEl.checked;
+    cameraPaneEl.classList.toggle("is-full-frame", showFullFrame);
+    cameraPaneEl.classList.toggle("is-cropped", !showFullFrame);
+    cameraPaneEl.classList.toggle("is-unmirrored", !mirrorPreviewToggleEl.checked);
+    cameraDiagnostics.preview_framing = showFullFrame ? "full frame" : "fill preview (edges may be cropped)";
+    cameraDiagnostics.preview_mirrored = mirrorPreviewToggleEl.checked;
+    publishClientDiagnostics();
   }
 
   async function startMonitoring() {
     if (running) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showCameraError("Camera access is unavailable in this browser or page context. Open WatchLine through localhost in a supported browser.");
+      return;
+    }
+
+    let newStream = null;
     try {
-      try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720, frameRate: 30 },
-          audio: true,
-        });
-        voiceDiagnostics.microphone_permission =
-          mediaStream.getAudioTracks().length > 0 ? "granted" : "no audio track";
-      } catch (audioErr) {
-        mediaStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720, frameRate: 30 },
-          audio: false,
-        });
-        voiceDiagnostics.microphone_permission = `denied: ${audioErr.name || "audio unavailable"}`;
-      }
-      videoEl.srcObject = mediaStream;
+      newStream = await navigator.mediaDevices.getUserMedia(cameraConstraints());
+      const track = newStream.getVideoTracks()[0];
+      if (!track) throw new Error("The selected device did not provide a video track.");
+      videoEl.srcObject = newStream;
       await videoEl.play();
-    } catch (err) {
-      narrativeTextEl.textContent = `CAMERA ACCESS ERROR: ${String(err.message || err).toUpperCase()}`;
-      narrativeTextEl.classList.remove("is-muted");
-      voiceDiagnostics.microphone_permission =
-        voiceDiagnostics.microphone_permission === "not requested"
-          ? "camera access failed"
-          : voiceDiagnostics.microphone_permission;
+      mediaStream = newStream;
+      track.addEventListener("ended", () => {
+        if (mediaStream === newStream && running) {
+          showCameraError("Camera disconnected. Reconnect it, select an available camera, and press START.");
+          stopMonitoring();
+          modeStatusEl.textContent = "CAMERA DISCONNECTED";
+        }
+      });
+    } catch (error) {
+      if (newStream) newStream.getTracks().forEach((track) => track.stop());
+      videoEl.srcObject = null;
+      mediaStream = null;
+      showCameraError(cameraErrorMessage(error));
+      voiceDiagnostics.microphone_permission = "not requested; browser manages speech permission";
       publishClientDiagnostics();
       return;
     }
 
     running = true;
     btnStartStop.textContent = "STOP";
+    btnStartStop.setAttribute("aria-pressed", "true");
     btnStartStop.classList.add("is-active");
-    narrativeTextEl.textContent = "REVIEWING FOOTAGE...";
-    narrativeTextEl.classList.add("is-muted");
-
+    narrativeTextEl.textContent = "LOCAL CAMERA MONITORING ACTIVE. KEEP YOUR FULL BODY IN FRAME.";
+    narrativeTextEl.classList.remove("is-muted");
+    modeStatusEl.textContent = "LIVE CAMERA · LOCAL VISION";
+    voiceDiagnostics.microphone_permission = "browser-managed; requested when voice recognition starts";
+    syncCameraOptions();
+    await refreshCameraList(mediaStream.getVideoTracks()[0].getSettings().deviceId || activeCameraId);
+    const trackSettings = mediaStream.getVideoTracks()[0].getSettings();
+    cameraDiagnostics.camera_width = videoEl.videoWidth || trackSettings.width || 0;
+    cameraDiagnostics.camera_height = videoEl.videoHeight || trackSettings.height || 0;
+    cameraDiagnostics.outgoing_width = canvasEl.width;
+    cameraDiagnostics.outgoing_height = canvasEl.height;
     publishClientDiagnostics();
+
     if (!SpeechRecognitionCtor) {
       showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. USE CHROME OR EDGE.`);
-    } else if (voiceDiagnostics.microphone_permission !== "granted") {
-      showCaption("MICROPHONE ACCESS IS UNAVAILABLE. VOICE RESPONSES CANNOT BE RECOGNIZED.");
     }
 
     connectWebSocket();
+    if (sampleTimer) clearInterval(sampleTimer);
     sampleTimer = setInterval(captureAndSendFrame, FRAME_INTERVAL_MS);
+  }
+
+  async function switchCamera(deviceId) {
+    activeCameraId = deviceId || "";
+    if (!running) {
+      cameraDiagnostics.selected_camera_label = cameraSelectEl.selectedOptions[0]?.textContent || "default camera";
+      renderDiagnostics();
+      return;
+    }
+
+    let replacementStream = null;
+    const previousStream = mediaStream;
+    try {
+      replacementStream = await navigator.mediaDevices.getUserMedia(cameraConstraints(activeCameraId));
+      const replacementTrack = replacementStream.getVideoTracks()[0];
+      if (!replacementTrack) throw new Error("The selected device did not provide a video track.");
+      videoEl.srcObject = replacementStream;
+      await videoEl.play();
+      mediaStream = replacementStream;
+      previousStream?.getTracks().forEach((track) => track.stop());
+      replacementTrack.addEventListener("ended", () => {
+        if (mediaStream === replacementStream && running) {
+          showCameraError("Camera disconnected. Reconnect it, choose another camera, and press START.");
+          stopMonitoring();
+        }
+      });
+      await refreshCameraList(replacementTrack.getSettings().deviceId || activeCameraId);
+      const settings = replacementTrack.getSettings();
+      cameraDiagnostics.camera_width = videoEl.videoWidth || settings.width || 0;
+      cameraDiagnostics.camera_height = videoEl.videoHeight || settings.height || 0;
+      publishClientDiagnostics();
+      narrativeTextEl.textContent = "CAMERA CHANGED. FULL-FRAME CAPTURE CONTINUES.";
+      narrativeTextEl.classList.remove("is-muted");
+    } catch (error) {
+      replacementStream?.getTracks().forEach((track) => track.stop());
+      videoEl.srcObject = previousStream;
+      mediaStream = previousStream;
+      const previousId = previousStream?.getVideoTracks?.()[0]?.getSettings?.().deviceId || "";
+      activeCameraId = previousId;
+      cameraSelectEl.value = previousId;
+      showCameraError(cameraErrorMessage(error));
+    }
   }
 
   function stopMonitoring() {
     running = false;
     btnStartStop.textContent = "START";
+    btnStartStop.setAttribute("aria-pressed", "false");
     btnStartStop.classList.remove("is-active");
 
     if (sampleTimer) {
       clearInterval(sampleTimer);
       sampleTimer = null;
     }
+    if (reconnectTimerId) {
+      clearTimeout(reconnectTimerId);
+      reconnectTimerId = null;
+    }
     if (mediaStream) {
-      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream.getTracks().forEach((track) => track.stop());
       mediaStream = null;
     }
     videoEl.srcObject = null;
     stopAllVoice();
-    if (ws) {
-      ws.close();
-      ws = null;
-    }
+    const socket = ws;
+    ws = null;
+    if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+    modeStatusEl.textContent = "LOCAL · IDLE";
+    cameraDiagnostics.camera_width = 0;
+    cameraDiagnostics.camera_height = 0;
+    cameraDiagnostics.content_width = 0;
+    cameraDiagnostics.content_height = 0;
+    publishClientDiagnostics();
   }
 
   btnStartStop.addEventListener("click", () => {
@@ -626,7 +816,21 @@
     }
   });
 
+  cameraSelectEl.addEventListener("change", () => {
+    switchCamera(cameraSelectEl.value);
+  });
+  fullFrameToggleEl.addEventListener("change", syncCameraOptions);
+  mirrorPreviewToggleEl.addEventListener("change", syncCameraOptions);
+
+  if (navigator.mediaDevices?.addEventListener) {
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      refreshCameraList(activeCameraId);
+    });
+  }
+
   btnSimFall.addEventListener("click", () => {
+    isSimulatedMode = true;
+    modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
     connectWebSocket();
     const sendSim = () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -643,6 +847,8 @@
   btnReset.addEventListener("click", () => {
     stopAllVoice();
     hasNarrative = false;
+    isSimulatedMode = false;
+    modeStatusEl.textContent = running ? "LIVE CAMERA · LOCAL VISION" : "LOCAL · IDLE";
     escalationState = "MONITORING";
     alertActive = false;
     narrativeTextEl.textContent = running ? "REVIEWING FOOTAGE..." : "AWAITING CAMERA STREAM...";
@@ -661,5 +867,7 @@
   });
 
   initBarRows();
+  syncCameraOptions();
   renderDiagnostics();
+  refreshCameraList();
 })();
