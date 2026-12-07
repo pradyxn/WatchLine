@@ -175,7 +175,7 @@ class EscalationManager:
             STATE_DISPATCHED,
         ):
             if upright_sum >= 65.0 and possible_fall < 20.0:
-                self._cancel_timers()
+                await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
                 await self._emit(
@@ -359,20 +359,67 @@ class EscalationManager:
         self._escalation_task = asyncio.create_task(_countdown_loop())
 
     async def _enter_dispatched(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_DISPATCHED
+        webhook_configured = bool(self.settings.alert_webhook_url)
+        twilio_configured = all((
+            self.settings.twilio_account_sid,
+            self.settings.twilio_auth_token,
+            self.settings.twilio_from_number,
+            self.settings.twilio_to_number,
+        ))
+        providers_configured = webhook_configured or twilio_configured
+
+        if self.simulation_mode:
+            speak_text = "This is a simulated fall. No external alert will be sent."
+            dispatch_status = "SIMULATION_SUPPRESSED"
+        elif not providers_configured:
+            speak_text = "No external alert provider is configured. No notification has been sent."
+            dispatch_status = "NOT_CONFIGURED"
+        else:
+            speak_text = "Attempting configured alert delivery. Provider acceptance is not yet confirmed."
+            dispatch_status = "ATTEMPTING"
+
         await self._emit(
             EscalationEvent(
                 state=STATE_DISPATCHED,
                 alert_active=True,
-                countdown_sec=None,
-                speak_text="Alerting your family and emergency contacts now.",
-                listen_sec=None,
+                speak_text=speak_text,
+                dispatch_status=dispatch_status,
+                simulated=self.simulation_mode,
             )
         )
         self._dispatch_task = asyncio.create_task(self._dispatch_emergency_alerts())
 
     async def _dispatch_emergency_alerts(self) -> None:
+        if self.simulation_mode:
+            await self._emit(
+                EscalationEvent(
+                    state=STATE_DISPATCHED,
+                    alert_active=True,
+                    dispatch_status="SIMULATION_SUPPRESSED",
+                    simulated=True,
+                )
+            )
+            return
+
+        webhook_configured = bool(self.settings.alert_webhook_url)
+        twilio_configured = all((
+            self.settings.twilio_account_sid,
+            self.settings.twilio_auth_token,
+            self.settings.twilio_from_number,
+            self.settings.twilio_to_number,
+        ))
+        if not webhook_configured and not twilio_configured:
+            await self._emit(
+                EscalationEvent(
+                    state=STATE_DISPATCHED,
+                    alert_active=True,
+                    dispatch_status="NOT_CONFIGURED",
+                )
+            )
+            return
+
         snapshot_bytes = self._snapshot_provider()
         snapshot_b64 = (
             base64.b64encode(snapshot_bytes).decode("ascii") if snapshot_bytes else ""
@@ -384,25 +431,23 @@ class EscalationManager:
             "confidence": confidence,
             "snapshot_base64": snapshot_b64,
         }
+        provider_count = int(webhook_configured) + int(twilio_configured)
+        accepted = 0
 
-        dispatched_external = False
-
-        if self.settings.alert_webhook_url:
+        if webhook_configured:
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(self.settings.alert_webhook_url, json=payload)
-                    resp.raise_for_status()
-                logger.info("Dispatched fall alert to webhook %s", self.settings.alert_webhook_url)
-                dispatched_external = True
+                    response = await client.post(
+                        self.settings.alert_webhook_url,
+                        json=payload,
+                    )
+                    response.raise_for_status()
+                accepted += 1
+                logger.info("Webhook provider accepted the alert request.")
             except Exception as exc:
-                logger.error("Failed to dispatch webhook alert: %s", exc)
+                logger.error("Webhook alert request failed (%s).", type(exc).__name__)
 
-        if (
-            self.settings.twilio_account_sid
-            and self.settings.twilio_auth_token
-            and self.settings.twilio_from_number
-            and self.settings.twilio_to_number
-        ):
+        if twilio_configured:
             try:
                 twilio_url = (
                     f"https://api.twilio.com/2010-04-01/Accounts/"
@@ -413,7 +458,7 @@ class EscalationManager:
                     f"{self.latest_narrative or 'Possible fall detected.'}"
                 )
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(
+                    response = await client.post(
                         twilio_url,
                         auth=(
                             self.settings.twilio_account_sid,
@@ -425,15 +470,23 @@ class EscalationManager:
                             "Body": body,
                         },
                     )
-                    resp.raise_for_status()
-                logger.info("Dispatched Twilio SMS alert to %s", self.settings.twilio_to_number)
-                dispatched_external = True
+                    response.raise_for_status()
+                accepted += 1
+                logger.info("Twilio accepted the SMS request.")
             except Exception as exc:
-                logger.error("Failed to dispatch Twilio SMS alert: %s", exc)
+                logger.error("Twilio alert request failed (%s).", type(exc).__name__)
 
-        if not dispatched_external:
-            log_payload = {
-                **payload,
-                "snapshot_base64": f"<{len(snapshot_b64)} base64 chars>" if snapshot_b64 else "",
-            }
-            logger.warning("LOCAL DEMO DISPATCH PAYLOAD: %s", log_payload)
+        status = (
+            "ACCEPTED_BY_PROVIDER"
+            if accepted == provider_count
+            else "PARTIAL_ACCEPTED"
+            if accepted > 0
+            else "FAILED"
+        )
+        await self._emit(
+            EscalationEvent(
+                state=STATE_DISPATCHED,
+                alert_active=True,
+                dispatch_status=status,
+            )
+        )
