@@ -22,7 +22,11 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Edit `.env` only when you intentionally want to enable optional integrations. Gemini is disabled by default. Set `GEMINI_ENABLED=true` and provide a real `GEMINI_API_KEY`; example/placeholder key values are rejected. Webhook and Twilio destinations are optional. Never commit `.env`.
+Edit `.env` only when you intentionally want to enable optional integrations. Gemini is disabled by default for local development. Set `GEMINI_ENABLED=true` and provide a real `GEMINI_API_KEY`; example/placeholder key values are rejected. Webhook and Twilio destinations are optional. Never commit `.env`.
+
+The eight dashboard percentages are Gemini's eight-class model scores, not direct MediaPipe probabilities. Before the first valid Gemini result, the rows show `—%` (unavailable), not fake zero-confidence values. After a successful structured Gemini response, the eight scores are validated to sum to 100%, ranked, and displayed. Simulation scores are clearly labelled as simulated.
+
+For the Vercel deployment, `GEMINI_ENABLED=true` is already set in Production and Preview. Add a valid `GEMINI_API_KEY` as an **encrypted** Vercel environment variable for both targets under Project Settings → Environment Variables, then redeploy. Do not put the key in Git, a browser variable, screenshots, or chat. Until the key exists, /health reports `UNCONFIGURED` and real activity percentages remain unavailable. A configured key is not considered verified until a real Gemini request succeeds.
 
 ## Run locally
 
