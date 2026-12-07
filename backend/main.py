@@ -339,6 +339,8 @@ class MonitorSession:
                     "type": "vlm_result",
                     "narrative": result.narrative,
                     "scores": result.scores_ui,
+                    "classification_source": "GEMINI",
+                    "is_simulated": False,
                     "evidence_needs_review": result.evidence_needs_review,
                     "cost_usd": round(self.total_cost_usd, 6),
                     "cost_uncertain": self.cost_uncertain,
@@ -386,9 +388,6 @@ class MonitorSession:
 
     async def _send_local_pose_fallback(self, person_present: bool) -> None:
         """Display a truthful local-only presence result when Gemini is unavailable."""
-        category = "UNCLEAR / OTHER" if person_present else "NO PERSON VISIBLE"
-        scores = {label: 0.0 for _, label in UI_CLASS_LABELS}
-        scores[category] = 100.0
         narrative = (
             "LOCAL POSE ONLY: PERSON VISIBLE; ACTIVITY CLASSIFICATION REQUIRES GEMINI."
             if person_present
@@ -398,7 +397,6 @@ class MonitorSession:
             {
                 "type": "vlm_result",
                 "narrative": narrative,
-                "scores": scores,
                 "classification_source": "LOCAL_POSE_ONLY",
                 "is_simulated": False,
                 "cost_usd": round(self.total_cost_usd, 6),
