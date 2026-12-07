@@ -19,6 +19,7 @@ class VercelDeploymentConfigTests(unittest.TestCase):
         script = (ROOT / "scripts" / "install-vercel.sh").read_text(encoding="utf-8")
         self.assertIn("opencv-contrib-python-headless==4.10.0.84", script)
         self.assertIn("mediapipe.tasks", script)
+        self.assertTrue((ROOT / "vercel-overrides.txt").is_file())
 
     def test_supported_vercel_python_version_is_pinned(self):
         self.assertEqual(
