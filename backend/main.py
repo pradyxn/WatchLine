@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -586,10 +587,34 @@ class MonitorSession:
         self.pose_gate.close()
 
 
+def websocket_origin_allowed(origin: Optional[str], scheme: str, netloc: str) -> bool:
+    if not origin:
+        return True
+    try:
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme.lower() == scheme.lower()
+            and parsed.netloc.lower() == netloc.lower()
+            and parsed.path in ("", "/")
+            and not parsed.username
+            and not parsed.password
+        )
+    except ValueError:
+        return False
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     session: Optional[MonitorSession] = None
     try:
+        expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
+        if not websocket_origin_allowed(
+            websocket.headers.get("origin"),
+            expected_scheme,
+            websocket.url.netloc,
+        ):
+            await websocket.close(code=1008, reason="WebSocket origin not allowed.")
+            return
         await websocket.accept()
         session = MonitorSession(websocket)
         await session.start_backend_video_if_configured()
