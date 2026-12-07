@@ -1,15 +1,14 @@
 import base64
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
-from unittest.mock import patch
-from pathlib import Path
-
 from fastapi.testclient import TestClient
 
-from backend.main import app
 from backend.config import Settings
+from backend.main import app
 
 
 class ApplicationIntegrationTests(unittest.TestCase):
@@ -22,13 +21,20 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 self.assertIn('id="fullFrameToggle"', homepage.text)
                 self.assertIn("ASSISTIVE PROTOTYPE", homepage.text)
 
-                js = client.get("/static/app.js")
-                helper = client.get("/static/camera-framing.mjs")
-                css = client.get("/static/styles.css")
-                self.assertEqual(js.status_code, 200)
-                self.assertEqual(helper.status_code, 200)
-                self.assertEqual(css.status_code, 200)
-                self.assertIn("drawContainedFrame", helper.text)
+                assets = [
+                    "/static/app.js",
+                    "/static/camera-framing.mjs",
+                    "/static/activity-scores.mjs",
+                    "/static/styles.css",
+                ]
+                for asset in assets:
+                    response = client.get(asset)
+                    self.assertEqual(response.status_code, 200, asset)
+
+                javascript = client.get("/static/app.js").text
+                self.assertIn("hasScoreResult", javascript)
+                self.assertIn("—% ", javascript)
+                self.assertIn("isValidActivityScores", javascript)
 
                 model_path = Path("models/pose_landmarker_lite.task")
                 self.assertTrue(model_path.is_file())
@@ -41,7 +47,9 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 self.assertTrue(details["model_ready"], details)
                 self.assertIn(details["gemini_status"], {"DISABLED", "UNCONFIGURED"})
 
-        def test_websocket_invalid_frame_simulation_and_disconnect(self):
+    def test_websocket_invalid_frame_simulation_and_disconnect(self):
+        safe_settings = Settings(_env_file=None, gemini_enabled=False)
+        with patch("backend.main.get_settings", return_value=safe_settings):
             with TestClient(app) as client:
                 with client.websocket_connect("/ws") as websocket:
                     ok, encoded = cv2.imencode(
@@ -81,7 +89,12 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     websocket.send_json({"type": "simulate_fall"})
                     result = websocket.receive_json()
                     self.assertEqual(result["type"], "vlm_result")
+                    self.assertEqual(result["classification_source"], "SIMULATED")
+                    self.assertTrue(result["is_simulated"])
                     self.assertIn("SIMULATED", result["narrative"])
+                    self.assertTrue(
+                        abs(sum(result["scores"].values()) - 100.0) < 0.01
+                    )
 
                     escalation = websocket.receive_json()
                     self.assertEqual(escalation["type"], "escalation_update")
@@ -99,5 +112,5 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     self.assertFalse(recovered["alert_active"])
 
 
-    if __name__ == "__main__":
-        unittest.main()
+if __name__ == "__main__":
+    unittest.main()
