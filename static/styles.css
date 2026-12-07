@@ -312,6 +312,19 @@ body {
   color: #8a8a8a;
 }
 
+.bars-container.scores-unavailable .bar-row {
+  opacity: 0.68;
+}
+
+.bars-container.scores-unavailable .bar-fill {
+  width: 0 !important;
+}
+
+.bars-container.scores-unavailable .bar-label {
+  color: #858585;
+  letter-spacing: 0.055em;
+}
+
 .bar-row.is-alert {
   background-color: #2a0b0b;
 }
