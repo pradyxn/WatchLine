@@ -6,12 +6,19 @@
   padding: 0;
 }
 
+:root {
+  color-scheme: dark;
+  --bar-height: 30px;
+  --bar-stride: 36px;
+}
+
 html,
 body {
   width: 100%;
-  height: 100vh;
+  min-height: 100%;
+  height: 100%;
   overflow: hidden;
-  background-color: #000000;
+  background: #000;
   color: #ededed;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
@@ -23,15 +30,19 @@ body {
   flex-direction: column;
   width: 100%;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
-/* Top Half: 45vh Live Camera Feed */
+/* Camera preview: uncropped/contained by default. */
 .camera-pane {
   position: relative;
+  flex: 0 0 43vh;
+  flex-basis: 43dvh;
+  min-height: 190px;
+  max-height: 58dvh;
   width: 100%;
-  height: 45vh;
-  background-color: #080808;
+  background: #080808;
   overflow: hidden;
   border-bottom: 1px solid #1f1f1f;
 }
@@ -39,21 +50,72 @@ body {
 #cameraVideo {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   transform: scaleX(-1);
   display: block;
+  background: #080808;
+}
+
+.camera-pane.is-cropped #cameraVideo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  transform: translate(-50%, -50%) scaleX(-1);
+}
+
+.framing-guide {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(38%, 360px);
+  height: 82%;
+  transform: translate(-50%, -50%);
+  border: 1px dashed rgba(255, 255, 255, 0.62);
+  border-radius: 44% 44% 18% 18% / 22% 22% 12% 12%;
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.framing-guide span {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  transform: translateX(-50%);
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ddd;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.framing-guide[hidden] {
+  display: none;
 }
 
 .control-pill {
   position: absolute;
-  top: 14px;
-  right: 16px;
+  top: 12px;
+  right: 14px;
+  left: auto;
+  max-width: calc(100% - 28px);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.58);
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.76);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -63,14 +125,14 @@ body {
 .pill-btn {
   appearance: none;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   color: #ededed;
-  font-family: "JetBrains Mono", monospace;
+  font-family: inherit;
   font-size: 10px;
   font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 5px 10px;
+  padding: 6px 10px;
   border-radius: 999px;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -82,23 +144,86 @@ body {
 }
 
 .pill-btn.is-active {
-  background: #ffffff;
-  color: #000000;
-  border-color: #ffffff;
+  background: #fff;
+  color: #000;
+  border-color: #fff;
   font-weight: 700;
+}
+
+.control-option {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  color: #ddd;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.control-option input {
+  accent-color: #fff;
+  width: 13px;
+  height: 13px;
+}
+
+.control-option select {
+  max-width: 150px;
+  min-width: 86px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  text-transform: none;
+}
+
+.control-option select option {
+  background: #111;
+  color: #fff;
+}
+
+.camera-status {
+  position: absolute;
+  left: 16px;
+  bottom: 12px;
+  max-width: min(70%, 720px);
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #c6c6c6;
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: 0.035em;
+  z-index: 9;
+}
+
+.camera-status[data-state="error"] {
+  color: #ff8c8c;
+  border-color: rgba(217, 43, 43, 0.7);
+}
+
+.camera-status[data-state="active"] {
+  color: #d8ffd8;
+  border-color: rgba(95, 190, 110, 0.5);
 }
 
 .voice-caption {
   position: absolute;
-  bottom: 18px;
+  bottom: 52px;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(86%, 720px);
   padding: 8px 16px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.55);
-  color: #ffffff;
-  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background: rgba(0, 0, 0, 0.76);
+  color: #fff;
+  font-family: "Inter", system-ui, sans-serif;
   font-size: 18px;
   font-weight: 500;
   line-height: 1.35;
@@ -110,8 +235,8 @@ body {
 
 .diagnostics-panel {
   position: absolute;
-  top: 14px;
-  left: 16px;
+  top: 12px;
+  left: 14px;
   z-index: 11;
   max-width: min(440px, 85vw);
   color: #d7d7d7;
@@ -125,7 +250,7 @@ body {
   padding: 5px 8px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(0, 0, 0, 0.75);
   cursor: pointer;
   list-style: none;
 }
@@ -139,7 +264,7 @@ body {
   padding: 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.9);
+  background: rgba(0, 0, 0, 0.94);
 }
 
 .diagnostics-panel[open] summary {
@@ -147,38 +272,41 @@ body {
 }
 
 #diagnosticsOutput {
-  max-height: 38vh;
+  max-height: 38dvh;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.45;
 }
 
-/* Bottom Half: 55vh Pure Black Monospace Telemetry Dashboard */
+/* Ranked activity telemetry remains scrollable on short/mobile screens. */
 .telemetry-pane {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  height: 55vh;
-  background-color: #000000;
-  padding: 14px 24px 34px 24px;
+  background: #000;
+  padding: 12px 24px 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   text-transform: uppercase;
+  scrollbar-color: #444 #000;
+  scrollbar-width: thin;
 }
 
-/* 1. Narrative Status Banner */
 .narrative-banner {
-  height: calc(13px * 1.45 * 3);
-  min-height: calc(13px * 1.45 * 3);
-  max-height: calc(13px * 1.45 * 3);
+  min-height: 43px;
+  max-height: 58px;
   overflow: hidden;
   display: flex;
   align-items: flex-start;
 }
 
 .narrative-text {
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.45;
   font-weight: 400;
   color: #ededed;
@@ -187,64 +315,59 @@ body {
 }
 
 .narrative-text.is-muted {
-  color: #888888;
+  color: #888;
   animation: pulseMuted 1.4s ease-in-out infinite;
 }
 
 @keyframes pulseMuted {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 
-/* 2. Three-Column Telemetry Strip */
 .telemetry-strip {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid #1f1f1f;
   border-bottom: 1px solid #1f1f1f;
+  flex-shrink: 0;
 }
 
 .metric-col {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-right: 1px solid #1f1f1f;
 }
 
-.metric-col:first-child {
-  padding-left: 0;
-}
-
+.metric-col:first-child { padding-left: 0; }
 .metric-col:last-child {
-  border-right: none;
+  border-right: 0;
   padding-right: 0;
 }
 
 .metric-label {
-  font-size: 10px;
-  color: #777777;
+  font-size: 9px;
+  color: #777;
   letter-spacing: 0.08em;
 }
 
 .metric-value {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 500;
-  color: #ffffff;
+  color: #fff;
   letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* 3. Dynamic Ranked Confidence Bars (All 8 Classes) */
 .bars-container {
   position: relative;
   width: 100%;
-  height: 282px; /* 8 rows * 30px + 7 gaps * 6px */
-  flex-shrink: 0;
+  height: 282px;
+  min-height: 282px;
+  flex: 0 0 282px;
 }
 
 .bar-row {
@@ -252,21 +375,18 @@ body {
   top: 0;
   left: 0;
   width: 100%;
-  height: 30px;
-  background-color: #141414;
+  height: var(--bar-height);
+  background: #141414;
   overflow: hidden;
   will-change: transform;
-  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 200ms ease;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
 }
 
 .bar-fill {
   position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
+  inset: 0 auto 0 0;
   width: 0%;
-  background-color: #3a3a3a;
+  background: #3a3a3a;
   transition: width 320ms ease, background-color 200ms ease;
 }
 
@@ -277,58 +397,114 @@ body {
   display: flex;
   align-items: center;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.04em;
   color: #ededed;
   white-space: nowrap;
 }
 
-/* Highest-ranked normal class (rank 0) */
-.bar-row.is-top {
-  background-color: #141414;
-}
-
-.bar-row.is-top .bar-fill {
-  background-color: #ffffff;
-}
-
+.bar-row.is-top .bar-fill { background: #fff; }
 .bar-row.is-top .bar-label {
-  color: #ffffff;
+  color: #fff;
   font-weight: 700;
   mix-blend-mode: difference;
 }
-
-/* Active Fall Alert state */
-.bar-row.is-alert {
-  background-color: #2a0b0b;
-}
-
-.bar-row.is-alert .bar-fill {
-  background-color: #d92b2b;
-}
-
+.bar-row.is-alert { background: #2a0b0b; }
+.bar-row.is-alert .bar-fill { background: #d92b2b; }
 .bar-row.is-alert .bar-label {
-  color: #ffffff;
+  color: #fff;
   font-weight: 700;
   mix-blend-mode: normal;
 }
 
-/* 4. Footer Diagnostic Line (Pinned Bottom-Left) */
 .footer-diagnostic {
-  position: absolute;
-  left: 24px;
-  right: 24px;
-  bottom: 10px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  min-height: 22px;
+  flex-shrink: 0;
 }
 
 .footer-text {
-  font-size: 11px;
-  color: #999999;
+  min-width: 0;
+  font-size: 10px;
+  color: #999;
   letter-spacing: 0.05em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.prototype-note {
+  color: #676767;
+  font-size: 8px;
+  letter-spacing: 0.035em;
+  line-height: 1.4;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .camera-pane { flex-basis: 40dvh; }
+  .control-pill {
+    top: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+    gap: 4px;
+    padding: 5px;
+  }
+  .pill-btn {
+    font-size: 9px;
+    padding: 5px 7px;
+  }
+  .control-option {
+    min-height: 25px;
+    font-size: 8px;
+    padding: 3px 5px;
+  }
+  .control-option select { max-width: 112px; }
+  .diagnostics-panel { top: auto; left: 8px; bottom: 8px; }
+  .camera-status {
+    left: auto;
+    right: 8px;
+    bottom: 8px;
+    max-width: 55%;
+    font-size: 8px;
+  }
+  .framing-guide { width: 50%; height: 78%; }
+  .framing-guide span { font-size: 7px; }
+  .telemetry-pane { padding: 10px 12px 8px; gap: 8px; }
+  .narrative-banner { min-height: 40px; max-height: 56px; }
+  .narrative-text { font-size: 10px; }
+  .metric-col { padding: 6px 7px; }
+  .metric-label { font-size: 8px; }
+  .metric-value { font-size: 14px; }
+  .bar-label { font-size: 10px; }
+  .footer-diagnostic { gap: 4px 8px; }
+  .prototype-note { font-size: 7px; }
+}
+
+@media (max-height: 700px) {
+  .camera-pane { flex-basis: 38dvh; }
+  .narrative-banner { min-height: 35px; max-height: 48px; }
+  .telemetry-pane { gap: 7px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
