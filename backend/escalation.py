@@ -85,6 +85,10 @@ class EscalationManager:
         self._escalation_task: Optional[asyncio.Task] = None
         self._dispatch_task: Optional[asyncio.Task] = None
 
+    async def _emit_event(self, event: EscalationEvent) -> None:
+        event.simulated = event.simulated or self.simulation_mode
+        await self._emit(event)
+
     @property
     def is_alert_active(self) -> bool:
         return self.state != STATE_MONITORING
@@ -139,7 +143,7 @@ class EscalationManager:
         self.latest_scores = {}
         self.latest_narrative = ""
         self.simulation_mode = False
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_MONITORING,
                 alert_active=False,
