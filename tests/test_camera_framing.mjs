@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { containedFrameRect, drawContainedFrame } from "../static/camera-framing.mjs";
+import {
+  containedFrameRect,
+  drawContainedFrame,
+  cameraErrorMessage,
+  cameraPreviewState,
+} from "../static/camera-framing.mjs";
 
 test("16:9 source fills the 640x360 target without scaling distortion", () => {
   assert.deepEqual(containedFrameRect(1920, 1080), {
@@ -50,5 +55,24 @@ test("canvas fill and draw use the contained rectangle and report dimensions", (
     content_y: 0,
     content_width: 480,
     content_height: 360,
+  });
+});
+
+test("camera startup errors are converted into actionable messages", () => {
+  assert.match(cameraErrorMessage({ name: "NotAllowedError" }), /permission was denied/i);
+  assert.match(cameraErrorMessage({ name: "NotFoundError" }), /no camera was found/i);
+  assert.match(cameraErrorMessage({ name: "NotReadableError" }), /camera is busy/i);
+  assert.match(cameraErrorMessage({ name: "OverconstrainedError" }), /choose another camera/i);
+  assert.match(cameraErrorMessage({ name: "UnknownError" }), /check browser permissions/i);
+});
+
+test("framing and preview mirror controls map to explicit CSS states", () => {
+  assert.deepEqual(cameraPreviewState(true, true), {
+    framingClass: "is-full-frame",
+    mirrorClass: "is-mirrored",
+  });
+  assert.deepEqual(cameraPreviewState(false, false), {
+    framingClass: "is-cropped",
+    mirrorClass: "is-unmirrored",
   });
 });
