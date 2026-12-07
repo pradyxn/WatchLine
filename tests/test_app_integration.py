@@ -33,6 +33,8 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 app_js = client.get("/static/app.js")
                 self.assertEqual(app_js.status_code, 200)
                 self.assertIn("captureAndSendFrame", app_js.text)
+                self.assertIn("scores-unavailable", app_js.text)
+                self.assertIn("ACTIVITY PERCENTAGES UNAVAILABLE", app_js.text)
 
                 with client.websocket_connect("/ws") as websocket:
                     runtime = websocket.receive_json()
@@ -53,8 +55,8 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     self.assertEqual(local_scores["type"], "vlm_result")
                     self.assertEqual(local_scores["classification_source"], "LOCAL_POSE_ONLY")
                     self.assertFalse(local_scores["is_simulated"])
-                    self.assertEqual(local_scores["scores"]["NO PERSON VISIBLE"], 100.0)
-                    self.assertEqual(len(local_scores["scores"]), 8)
+                    self.assertNotIn("scores", local_scores)
+                    self.assertEqual(local_scores["classification_source"], "LOCAL_POSE_ONLY")
 
                     websocket.send_json({"type": "frame", "jpeg_b64": "%%%not-base64%%%"})
                     invalid_frame = websocket.receive_json()
