@@ -48,6 +48,9 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
         with patch("backend.escalation.httpx.AsyncClient") as client:
             await manager.on_vlm_result(FALL_SCORES, "SIMULATED", simulated=True)
             self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
+            # A later real analysis frame must not unlatch a demo session.
+            await manager.on_vlm_result(FALL_SCORES, "SUBSEQUENT LIVE FRAME")
+            self.assertTrue(manager.simulation_mode)
             await manager.on_voice_result("help", is_final=True)
             self.assertEqual(manager.state, STATE_DISPATCHED)
             await manager._dispatch_task
@@ -58,6 +61,8 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
             any(event.dispatch_status == "SIMULATION_SUPPRESSED" for event in events)
         )
         self.assertFalse(any(event.dispatch_status == "ACCEPTED_BY_PROVIDER" for event in events))
+        await manager.reset()
+        self.assertFalse(manager.simulation_mode)
         await manager.close()
 
     async def test_unconfigured_alerts_are_reported_without_http(self):
