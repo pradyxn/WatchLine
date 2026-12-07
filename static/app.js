@@ -581,7 +581,14 @@ import { drawContainedFrame } from "./camera-framing.mjs";
         cameraDiagnostics.camera_height !== frameInfo.source_height ||
         cameraDiagnostics.content_width !== frameInfo.content_width ||
         cameraDiagnostics.content_height !== frameInfo.content_height;
-      Object.assign(cameraDiagnostics, frameInfo);
+      Object.assign(cameraDiagnostics, {
+        camera_width: frameInfo.source_width,
+        camera_height: frameInfo.source_height,
+        outgoing_width: frameInfo.output_width,
+        outgoing_height: frameInfo.output_height,
+        content_width: frameInfo.content_width,
+        content_height: frameInfo.content_height,
+      });
       if (changed) publishClientDiagnostics();
 
       const dataUrl = canvasEl.toDataURL("image/jpeg", 0.75);
