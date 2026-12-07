@@ -410,6 +410,20 @@ body {
   font-weight: 700;
   mix-blend-mode: difference;
 }
+.bars-container.scores-unavailable .bar-row {
+  background: #101010;
+  opacity: 0.68;
+}
+
+.bars-container.scores-unavailable .bar-fill {
+  width: 0 !important;
+}
+
+.bars-container.scores-unavailable .bar-label {
+  color: #8a8a8a;
+  letter-spacing: 0.055em;
+}
+
 .bar-row.is-alert { background: #2a0b0b; }
 .bar-row.is-alert .bar-fill { background: #d92b2b; }
 .bar-row.is-alert .bar-label {
