@@ -1,4 +1,8 @@
+import base64
 import unittest
+
+import cv2
+import numpy as np
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -36,6 +40,34 @@ class ApplicationIntegrationTests(unittest.TestCase):
     def test_websocket_invalid_frame_simulation_and_disconnect(self):
         with TestClient(app) as client:
             with client.websocket_connect("/ws") as websocket:
+                ok, encoded = cv2.imencode(
+                    ".jpg", np.zeros((48, 64, 3), dtype=np.uint8)
+                )
+                self.assertTrue(ok)
+                websocket.send_json({
+                    "type": "client_diagnostics",
+                    "camera_width": 640,
+                    "camera_height": 480,
+                    "outgoing_width": 640,
+                    "outgoing_height": 360,
+                    "content_width": 480,
+                    "content_height": 360,
+                    "preview_framing": "full frame",
+                    "preview_mirrored": True,
+                    "selected_camera_label": "test camera",
+                })
+                websocket.send_json({
+                    "type": "frame",
+                    "jpeg_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
+                    "client_ts": 1.0,
+                })
+                telemetry = websocket.receive_json()
+                self.assertEqual(telemetry["type"], "telemetry_tick")
+                self.assertEqual(telemetry["frames"], 1)
+                self.assertEqual(telemetry["diagnostics"]["camera"]["camera_width"], 640)
+                self.assertEqual(telemetry["diagnostics"]["vision"]["frame_width"], 64)
+                self.assertEqual(telemetry["diagnostics"]["vision"]["frame_height"], 48)
+
                 websocket.send_json({"type": "frame", "jpeg_b64": "%%%invalid%%%"})
                 diagnostic = websocket.receive_json()
                 self.assertEqual(diagnostic["type"], "diagnostic_error")
