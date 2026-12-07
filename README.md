@@ -7,6 +7,7 @@ The application combines a local MediaPipe Tasks PoseLandmarker motion gate, opt
 ## Requirements
 
 - Python 3.12
+- On Linux, install dependencies using `uv pip install --system -r requirements.txt --override vercel-overrides.txt` so MediaPipe uses headless OpenCV (the Windows PowerShell commands below continue to use the standard desktop OpenCV wheel).
 - Node.js 20+ (only needed for the standalone camera-framing tests)
 - Chrome or Edge recommended for camera and Web Speech API support
 - Camera permission; microphone permission is requested by browser speech recognition when voice interaction begins
