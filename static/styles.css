@@ -300,6 +300,18 @@ body {
 }
 
 /* Active Fall Alert state */
+.bars-container.scores-unavailable .bar-row {
+  opacity: 0.72;
+}
+
+.bars-container.scores-unavailable .bar-fill {
+  width: 0 !important;
+}
+
+.bars-container.scores-unavailable .bar-label {
+  color: #8a8a8a;
+}
+
 .bar-row.is-alert {
   background-color: #2a0b0b;
 }
