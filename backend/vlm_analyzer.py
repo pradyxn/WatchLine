@@ -12,7 +12,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-from backend.config import Settings
+from backend.config import Settings, is_real_gemini_key
 from backend.pose_gate import BufferedFrame
 
 logger = logging.getLogger(__name__)
@@ -177,7 +177,7 @@ class VLMAnalyzer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.client: Optional[genai.Client] = None
-        if settings.gemini_enabled and settings.gemini_api_key:
+        if settings.gemini_enabled and is_real_gemini_key(settings.gemini_api_key):
             self.client = genai.Client(
                 api_key=settings.gemini_api_key,
                 http_options=types.HttpOptions(timeout=45_000),
@@ -210,7 +210,6 @@ class VLMAnalyzer:
             system_instruction=VLM_SYSTEM_PROMPT,
             response_mime_type="application/json",
             response_schema=VLMAnalysisResult,
-            temperature=0.1,
         )
 
         request_started = time.perf_counter()
@@ -226,9 +225,9 @@ class VLMAnalyzer:
             )
         except Exception as exc:
             logger.error(
-                "Gemini API request failed for model %s: %s",
+                "Gemini API request failed for model %s (%s)",
                 self.settings.gemini_model,
-                exc,
+                type(exc).__name__,
             )
             raise
         request_duration_ms = max(
@@ -245,7 +244,10 @@ class VLMAnalyzer:
             if parsed is None:
                 parsed = VLMAnalysisResult.model_validate_json(response.text)
         except Exception as exc:
-            logger.error("Gemini structured response parsing failed: %s", exc)
+            logger.error(
+                "Gemini structured response parsing failed (%s)",
+                type(exc).__name__,
+            )
             raise
 
         narrative = parsed.narrative_summary.strip().upper()[:220]
