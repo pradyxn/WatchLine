@@ -156,7 +156,7 @@ class EscalationManager:
         now_mono: Optional[float] = None,
         simulated: bool = False,
     ) -> None:
-        self.simulation_mode = bool(simulated)
+        self.simulation_mode = self.simulation_mode or bool(simulated)
         now = now_mono if now_mono is not None else time.monotonic()
         self.latest_scores = scores_ui
         self.latest_narrative = narrative
