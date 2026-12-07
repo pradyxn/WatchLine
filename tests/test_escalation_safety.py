@@ -44,15 +44,13 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
         )
         manager, events = self.create_manager(settings)
 
-        await manager.on_vlm_result(FALL_SCORES, "SIMULATED", simulated=True)
-        self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
-        await manager.on_voice_result("help", is_final=True)
-        self.assertEqual(manager.state, STATE_DISPATCHED)
-        await manager._dispatch_task
-
+        # The HTTP client is mocked around the entire transition, not merely its assertion.
         with patch("backend.escalation.httpx.AsyncClient") as client:
-            # A second simulated transition remains suppressed even with providers configured.
-            await manager._dispatch_emergency_alerts()
+            await manager.on_vlm_result(FALL_SCORES, "SIMULATED", simulated=True)
+            self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
+            await manager.on_voice_result("help", is_final=True)
+            self.assertEqual(manager.state, STATE_DISPATCHED)
+            await manager._dispatch_task
             client.assert_not_called()
 
         self.assertTrue(any(event.simulated for event in events))
