@@ -1,0 +1,1 @@
+# No Vercel-specific Python dependency overrides.
