@@ -183,7 +183,7 @@ class EscalationManager:
                 await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
-                await self._emit(
+                await self._emit_event(
                     EscalationEvent(
                         state=STATE_MONITORING,
                         alert_active=False,
@@ -217,7 +217,7 @@ class EscalationManager:
                 await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
-                await self._emit(
+                await self._emit_event(
                     EscalationEvent(
                         state=STATE_MONITORING,
                         alert_active=False,
@@ -249,7 +249,7 @@ class EscalationManager:
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
             self.dismissed_cooldown_until = now + 12.0
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_MONITORING,
                     alert_active=False,
@@ -276,7 +276,7 @@ class EscalationManager:
             await self._cancel_timers()
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_MONITORING,
                     alert_active=False,
@@ -289,7 +289,7 @@ class EscalationManager:
     async def _enter_fall_review(self) -> None:
         await self._cancel_timers()
         self.state = STATE_FALL_REVIEW
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_FALL_REVIEW,
                 alert_active=True,
@@ -312,7 +312,7 @@ class EscalationManager:
     async def _enter_voice_check_1(self) -> None:
         await self._cancel_timers()
         self.state = STATE_VOICE_CHECK_1
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_VOICE_CHECK_1,
                 alert_active=True,
@@ -326,7 +326,7 @@ class EscalationManager:
         await self._cancel_timers()
         self.state = STATE_VOICE_ESCALATION
         self.countdown_sec = 15
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_VOICE_ESCALATION,
                 alert_active=True,
@@ -349,7 +349,7 @@ class EscalationManager:
                     if remaining == 0:
                         await self._enter_dispatched()
                         return
-                    await self._emit(
+                    await self._emit_event(
                         EscalationEvent(
                             state=STATE_VOICE_ESCALATION,
                             alert_active=True,
@@ -385,7 +385,7 @@ class EscalationManager:
             speak_text = "Attempting configured alert delivery. Provider acceptance is not yet confirmed."
             dispatch_status = "ATTEMPTING"
 
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_DISPATCHED,
                 alert_active=True,
@@ -398,7 +398,7 @@ class EscalationManager:
 
     async def _dispatch_emergency_alerts(self) -> None:
         if self.simulation_mode:
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_DISPATCHED,
                     alert_active=True,
@@ -416,7 +416,7 @@ class EscalationManager:
             self.settings.twilio_to_number,
         ))
         if not webhook_configured and not twilio_configured:
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_DISPATCHED,
                     alert_active=True,
@@ -488,7 +488,7 @@ class EscalationManager:
             if accepted > 0
             else "FAILED"
         )
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_DISPATCHED,
                 alert_active=True,
