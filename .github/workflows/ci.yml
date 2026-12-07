@@ -39,6 +39,17 @@ jobs:
       - name: Compile backend and tests
         run: python -m compileall -q backend tests
 
+      - name: Check Vercel ASGI entrypoint
+        env:
+          GEMINI_ENABLED: "false"
+        run: |
+          python - <<'PY'
+          from app import app
+          from backend.main import app as backend_app
+          assert app is backend_app
+          print("Vercel FastAPI ASGI entrypoint imports successfully.")
+          PY
+
       - name: Run complete Python test suite
         env:
           GEMINI_ENABLED: "false"
