@@ -141,6 +141,12 @@ import { drawContainedFrame } from "./camera-framing.mjs";
       const row = document.createElement("div");
       row.className = "bar-row";
       row.dataset.classId = label;
+      row.setAttribute("role", "meter");
+      row.setAttribute("aria-label", label);
+      row.setAttribute("aria-valuemin", "0");
+      row.setAttribute("aria-valuemax", "100");
+      row.setAttribute("aria-valuenow", "0");
+      row.setAttribute("aria-valuetext", "0.0 percent");
       row.style.transform = `translateY(${index * ROW_STRIDE_PX}px)`;
 
       const fill = document.createElement("div");
@@ -177,6 +183,8 @@ import { drawContainedFrame } from "./camera-framing.mjs";
       row.style.transform = `translateY(${y}px)`;
       fill.style.width = `${val.toFixed(1)}%`;
       text.textContent = `${val.toFixed(1)}% ${label}`;
+      row.setAttribute("aria-valuenow", val.toFixed(1));
+      row.setAttribute("aria-valuetext", `${val.toFixed(1)} percent`);
 
       row.classList.remove("is-alert", "is-top");
       if (label === "POSSIBLE FALL · REVIEW" && fallAlertOverride) {
