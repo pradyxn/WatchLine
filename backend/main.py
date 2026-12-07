@@ -612,31 +612,32 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                         }
                     )
                     continue
-                    if session.frames_received == 1 or session.frames_received % 20 == 0:
-                        logger.info(
-                            "Frame received: count=%d received_at=%s encoded_chars=%d jpeg_bytes=%d client_ts=%s",
-                            session.frames_received,
-                            datetime.now(timezone.utc).isoformat(),
-                            len(b64),
-                            len(jpeg_bytes),
-                            data.get("client_ts"),
-                        )
-                    try:
-                        await session.handle_frame_bytes(jpeg_bytes)
-                    except Exception as exc:
-                        logger.exception(
-                            "Frame processing failed: received=%d jpeg_bytes=%d error=%s",
-                            session.frames_received,
-                            len(jpeg_bytes),
-                            exc,
-                        )
-                        await session.send_json(
-                            {
-                                "type": "diagnostic_error",
-                                "area": "vision",
-                                "error": str(exc)[:300],
-                            }
-                        )
+
+                if session.frames_received == 1 or session.frames_received % 20 == 0:
+                    logger.info(
+                        "Frame received: count=%d received_at=%s encoded_chars=%d jpeg_bytes=%d client_ts=%s",
+                        session.frames_received,
+                        datetime.now(timezone.utc).isoformat(),
+                        (len(jpeg_bytes) * 4 + 2) // 3,
+                        len(jpeg_bytes),
+                        data.get("client_ts"),
+                    )
+                try:
+                    await session.handle_frame_bytes(jpeg_bytes)
+                except Exception as exc:
+                    logger.exception(
+                        "Frame processing failed: received=%d jpeg_bytes=%d error=%s",
+                        session.frames_received,
+                        len(jpeg_bytes),
+                        exc,
+                    )
+                    await session.send_json(
+                        {
+                            "type": "diagnostic_error",
+                            "area": "vision",
+                            "error": str(exc)[:300],
+                        }
+                    )
 
             elif msg_type == "client_diagnostics":
                 session.handle_client_diagnostics(data)
