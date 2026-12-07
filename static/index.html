@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fall Detection &amp; Activity Telemetry</title>
+  <meta name="theme-color" content="#000000" />
+  <meta name="description" content="Local assistive fall-detection and activity monitoring prototype." />
+  <title>WatchLine — Fall Detection &amp; Activity Telemetry</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -14,17 +16,37 @@
 </head>
 <body>
   <div class="split-viewport">
-    <!-- Top Half (45vh): Live Camera Feed -->
-    <section class="camera-pane">
-      <video id="cameraVideo" autoplay playsinline muted></video>
+    <section class="camera-pane" id="cameraPane" aria-label="Camera preview">
+      <video id="cameraVideo" autoplay playsinline muted aria-label="Mirrored live camera preview"></video>
       <canvas id="samplerCanvas" width="640" height="360" hidden></canvas>
 
-      <div class="control-pill" role="toolbar" aria-label="Monitoring controls">
-        <button id="btnStartStop" type="button" class="pill-btn">START</button>
-        <button id="btnSimFall" type="button" class="pill-btn">SIMULATE FALL</button>
-        <button id="btnReset" type="button" class="pill-btn">RESET</button>
+      <div class="framing-guide" id="framingGuide" aria-hidden="true">
+        <span>KEEP HEAD, HANDS AND FEET INSIDE THE GUIDE</span>
       </div>
 
+      <div class="control-pill" role="toolbar" aria-label="Monitoring and camera controls">
+        <button id="btnStartStop" type="button" class="pill-btn" aria-pressed="false">START</button>
+        <button id="btnSimFall" type="button" class="pill-btn" aria-label="Run a simulated fall test; no external alert will be sent">SIMULATE FALL</button>
+        <button id="btnReset" type="button" class="pill-btn">RESET</button>
+        <label class="control-option" for="cameraSelect">
+          CAMERA
+          <select id="cameraSelect" aria-label="Select camera">
+            <option value="">Default camera</option>
+          </select>
+        </label>
+        <label class="control-option" for="fullFrameToggle">
+          <input id="fullFrameToggle" type="checkbox" checked />
+          FULL FRAME
+        </label>
+        <label class="control-option" for="framingGuideToggle">
+          <input id="framingGuideToggle" type="checkbox" checked />
+          GUIDE
+        </label>
+      </div>
+
+      <div id="cameraStatus" class="camera-status" role="status" aria-live="polite">
+        CAMERA NOT STARTED · ALLOW ACCESS TO BEGIN
+      </div>
       <div id="voiceCaption" class="voice-caption" aria-live="polite" hidden></div>
       <details class="diagnostics-panel">
         <summary>DIAGNOSTICS</summary>
@@ -32,13 +54,14 @@
       </details>
     </section>
 
-    <!-- Bottom Half (55vh): Pure Black Monospace Telemetry Dashboard -->
     <main class="telemetry-pane">
       <div class="narrative-banner">
-        <p id="narrativeText" class="narrative-text is-muted">AWAITING CAMERA STREAM...</p>
+        <p id="narrativeText" class="narrative-text is-muted" role="status" aria-live="polite">
+          AWAITING CAMERA STREAM...
+        </p>
       </div>
 
-      <div class="telemetry-strip">
+      <div class="telemetry-strip" aria-label="Session telemetry">
         <div class="metric-col">
           <span class="metric-label">TIME</span>
           <span id="metricTime" class="metric-value">000 S</span>
@@ -53,16 +76,18 @@
         </div>
       </div>
 
-      <div id="barsContainer" class="bars-container" aria-label="Activity confidence rankings">
-        <!-- 8 persistent DOM rows created once in app.js -->
+      <div id="barsContainer" class="bars-container" role="list" aria-label="Eight activity classification scores">
+        <!-- Eight persistent DOM rows are created once and re-ranked by score. -->
       </div>
 
       <footer class="footer-diagnostic">
         <span id="footerText" class="footer-text">IDLE / 0 MS</span>
+        <span class="prototype-note">ASSISTIVE PROTOTYPE · NOT A CERTIFIED MEDICAL OR EMERGENCY SYSTEM</span>
       </footer>
     </main>
   </div>
 
+  <script src="/static/camera-framing.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
