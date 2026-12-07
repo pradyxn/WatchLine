@@ -138,6 +138,7 @@ class EscalationManager:
         self.dismissed_cooldown_until = 0.0
         self.latest_scores = {}
         self.latest_narrative = ""
+        self.simulation_mode = False
         await self._emit(
             EscalationEvent(
                 state=STATE_MONITORING,
