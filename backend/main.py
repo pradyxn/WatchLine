@@ -399,7 +399,6 @@ class MonitorSession:
     async def handle_frame_bytes(self, jpeg_bytes: bytes) -> None:
         if self._closed:
             return
-        self.escalation.simulation_mode = False
         stage1 = await asyncio.to_thread(
             self.pose_gate.process_frame,
             jpeg_bytes,
