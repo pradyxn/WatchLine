@@ -209,7 +209,7 @@ class EscalationManager:
             if possible_fall >= 45.0:
                 await self._enter_voice_check_1()
             else:
-                self._cancel_timers()
+                await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
                 await self._emit(
@@ -240,7 +240,7 @@ class EscalationManager:
         text = transcript.strip()
 
         if AFFIRMATIVE_RE.search(text):
-            self._cancel_timers()
+            await self._cancel_timers()
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
             self.dismissed_cooldown_until = now + 12.0
@@ -268,7 +268,7 @@ class EscalationManager:
         if possible_fall >= 45.0 or lying_resting >= 50.0:
             await self._enter_voice_escalation()
         else:
-            self._cancel_timers()
+            await self._cancel_timers()
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
             await self._emit(
@@ -282,7 +282,7 @@ class EscalationManager:
             )
 
     async def _enter_fall_review(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_FALL_REVIEW
         await self._emit(
             EscalationEvent(
@@ -305,7 +305,7 @@ class EscalationManager:
         self._review_task = asyncio.create_task(_delayed_confirm())
 
     async def _enter_voice_check_1(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_VOICE_CHECK_1
         await self._emit(
             EscalationEvent(
@@ -318,7 +318,7 @@ class EscalationManager:
         )
 
     async def _enter_voice_escalation(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_VOICE_ESCALATION
         self.countdown_sec = 15
         await self._emit(
