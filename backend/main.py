@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -400,6 +398,7 @@ class MonitorSession:
     async def handle_frame_bytes(self, jpeg_bytes: bytes) -> None:
         if self._closed:
             return
+        self.escalation.simulation_mode = False
         stage1 = await asyncio.to_thread(
             self.pose_gate.process_frame,
             jpeg_bytes,
@@ -458,7 +457,11 @@ class MonitorSession:
                 "footer_text": self._format_footer(),
             }
         )
-        await self.escalation.on_vlm_result(synthetic_scores, narrative)
+        await self.escalation.on_vlm_result(
+            synthetic_scores,
+            narrative,
+            simulated=True,
+        )
 
     async def handle_reset(self) -> None:
         if self._vlm_task and not self._vlm_task.done():
