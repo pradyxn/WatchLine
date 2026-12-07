@@ -100,6 +100,9 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     self.assertEqual(escalation["type"], "escalation_update")
                     self.assertTrue(escalation["simulated"])
                     self.assertEqual(escalation["state"], "VOICE_CHECK_1")
+                    # Each escalation event is followed by a telemetry tick.
+                    followup_telemetry = websocket.receive_json()
+                    self.assertEqual(followup_telemetry["type"], "telemetry_tick")
 
                     websocket.send_json({
                         "type": "voice_result",
