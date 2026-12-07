@@ -46,6 +46,12 @@ node --test tests/test_camera_framing.mjs
 
 CI additionally validates HTTP routes, a WebSocket exchange/disconnect, and MediaPipe model initialization. No live Gemini request or external alert is part of automated verification.
 
+## Deploy to Vercel
+
+The repository root includes `app.py`, which exports the FastAPI ASGI application for Vercel, and `.python-version`, which pins Python 3.11. `vercel.json` sets the function maximum duration to 300 seconds. Enable Fluid Compute for the project because the monitoring endpoint uses a WebSocket. Vercel closes each WebSocket when its function reaches the maximum duration; the browser reconnects automatically, creating a fresh monitoring session, so in-memory session counters and timers restart after reconnection.
+
+Configure optional integrations as Vercel environment variables rather than committing credentials. Gemini remains disabled unless `GEMINI_ENABLED=true` and a real `GEMINI_API_KEY` are deliberately configured. Webhook and Twilio settings are also optional.
+
 ## Privacy and safety
 
 - Video is not persisted to disk and no analytics upload is configured.
