@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ACTIVITY_SCORE_LABELS,
   isValidActivityScores,
   rankActivityScores,
 } from "../static/activity-scores.mjs";
@@ -41,5 +40,7 @@ test("rejects scores whose total does not represent 100 percent", () => {
 });
 
 test("requires every configured activity class", () => {
-  assert.equal(isValidActivityScores(validScores, ACTIVITY_SCORE_LABELS.slice(0, 7)), false);
+  const incomplete = { ...validScores };
+  delete incomplete["NO PERSON VISIBLE"];
+  assert.equal(isValidActivityScores(incomplete), false);
 });
