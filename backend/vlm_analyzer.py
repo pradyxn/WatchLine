@@ -183,6 +183,11 @@ class VLMAnalyzer:
                 http_options=types.HttpOptions(timeout=45_000),
             )
 
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.aio.aclose()
+            self.client = None
+
     async def analyze_buffer(
         self,
         buffer_frames: List[BufferedFrame],
@@ -215,8 +220,7 @@ class VLMAnalyzer:
         request_started = time.perf_counter()
         try:
             response = await asyncio.wait_for(
-                asyncio.to_thread(
-                    self.client.models.generate_content,
+                self.client.aio.models.generate_content(
                     model=self.settings.gemini_model,
                     contents=parts,
                     config=config,
