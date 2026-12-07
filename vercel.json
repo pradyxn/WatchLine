@@ -1,0 +1,3 @@
+{
+  "installCommand": "bash scripts/install-vercel.sh"
+}

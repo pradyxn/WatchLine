@@ -77,6 +77,24 @@ class VLMCallOutput:
     request_duration_ms: int
     input_tokens: Optional[int]
     output_tokens: Optional[int]
+    thinking_tokens: Optional[int]
+
+
+def estimate_usage_cost(
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+    thinking_tokens: Optional[int],
+    settings: Settings,
+) -> Tuple[float, bool]:
+    """Estimate USD cost; mark unknown thinking-token usage as uncertain."""
+    if input_tokens is None or output_tokens is None:
+        return 0.0, True
+    billable_output_tokens = output_tokens + (thinking_tokens or 0)
+    cost = (
+        input_tokens * settings.gemini_input_cost_per_1m
+        + billable_output_tokens * settings.gemini_output_cost_per_1m
+    ) / 1_000_000.0
+    return cost, thinking_tokens is None
 
 
 def normalize_scores(scores: ClassScores) -> Dict[str, float]:
@@ -177,7 +195,7 @@ class VLMAnalyzer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.client: Optional[genai.Client] = None
-        if settings.gemini_enabled and settings.gemini_api_key:
+        if settings.gemini_ready:
             self.client = genai.Client(
                 api_key=settings.gemini_api_key,
                 http_options=types.HttpOptions(timeout=45_000),
@@ -210,7 +228,6 @@ class VLMAnalyzer:
             system_instruction=VLM_SYSTEM_PROMPT,
             response_mime_type="application/json",
             response_schema=VLMAnalysisResult,
-            temperature=0.1,
         )
 
         request_started = time.perf_counter()
@@ -226,9 +243,9 @@ class VLMAnalyzer:
             )
         except Exception as exc:
             logger.error(
-                "Gemini API request failed for model %s: %s",
+                "Gemini API request failed for model %s (%s)",
                 self.settings.gemini_model,
-                exc,
+                type(exc).__name__,
             )
             raise
         request_duration_ms = max(
@@ -245,7 +262,7 @@ class VLMAnalyzer:
             if parsed is None:
                 parsed = VLMAnalysisResult.model_validate_json(response.text)
         except Exception as exc:
-            logger.error("Gemini structured response parsing failed: %s", exc)
+            logger.error("Gemini structured response parsing failed (%s)", type(exc).__name__)
             raise
 
         narrative = parsed.narrative_summary.strip().upper()[:220]
@@ -254,22 +271,29 @@ class VLMAnalyzer:
         usage = getattr(response, "usage_metadata", None)
         input_tokens: Optional[int] = None
         output_tokens: Optional[int] = None
-        if usage is not None and getattr(usage, "prompt_token_count", None) is not None:
-            input_tokens = int(usage.prompt_token_count or 0)
-            output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-            call_cost = (
-                input_tokens * self.settings.gemini_input_cost_per_1m
-                + output_tokens * self.settings.gemini_output_cost_per_1m
-            ) / 1_000_000.0
-            cost_uncertain = False
-        else:
-            call_cost = 0.0
-            cost_uncertain = True
-
-        logger.info(
-            "Gemini analysis parsed: input_tokens=%s output_tokens=%s scores=%s",
+        thinking_tokens: Optional[int] = None
+        if usage is not None:
+            prompt_count = getattr(usage, "prompt_token_count", None)
+            output_count = getattr(usage, "candidates_token_count", None)
+            thinking_count = getattr(usage, "thoughts_token_count", None)
+            if prompt_count is not None:
+                input_tokens = int(prompt_count)
+            if output_count is not None:
+                output_tokens = int(output_count)
+            if thinking_count is not None:
+                thinking_tokens = int(thinking_count)
+        call_cost, cost_uncertain = estimate_usage_cost(
             input_tokens,
             output_tokens,
+            thinking_tokens,
+            self.settings,
+        )
+
+        logger.info(
+            "Gemini analysis parsed: input_tokens=%s output_tokens=%s thinking_tokens=%s scores=%s",
+            input_tokens,
+            output_tokens,
+            thinking_tokens,
             scores_ui,
         )
 
@@ -286,4 +310,5 @@ class VLMAnalyzer:
             request_duration_ms=request_duration_ms,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            thinking_tokens=thinking_tokens,
         )

@@ -15,6 +15,27 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+
+def fit_frame_letterbox(frame: np.ndarray, target_width: int, target_height: int) -> np.ndarray:
+    """Resize a BGR frame into a fixed canvas without cropping or distorting it."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError("frame must be a three-channel BGR image")
+    if target_width <= 0 or target_height <= 0:
+        raise ValueError("target dimensions must be positive")
+    source_height, source_width = frame.shape[:2]
+    if source_width <= 0 or source_height <= 0:
+        raise ValueError("source frame dimensions must be positive")
+
+    scale = min(target_width / source_width, target_height / source_height)
+    resized_width = max(1, min(target_width, int(round(source_width * scale))))
+    resized_height = max(1, min(target_height, int(round(source_height * scale))))
+    resized = cv2.resize(frame, (resized_width, resized_height), interpolation=cv2.INTER_AREA)
+    canvas = np.zeros((target_height, target_width, 3), dtype=frame.dtype)
+    offset_x = (target_width - resized_width) // 2
+    offset_y = (target_height - resized_height) // 2
+    canvas[offset_y:offset_y + resized_height, offset_x:offset_x + resized_width] = resized
+    return canvas
+
 # Core MediaPipe Pose landmark indices
 NOSE_IDX = 0
 LEFT_SHOULDER_IDX = 11

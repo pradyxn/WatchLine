@@ -25,6 +25,7 @@ from backend.pose_gate import (
     TRIGGER_PRIORITY,
     PoseGate,
     ensure_pose_model,
+    fit_frame_letterbox,
 )
 from backend.vlm_analyzer import UI_CLASS_LABELS, VLMAnalyzer
 
@@ -38,12 +39,17 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 pose_model_path: Optional[Path] = None
+pose_model_preflight_ok: bool = False
+pose_model_error: Optional[str] = None
+MAX_FRAME_BYTES = 3 * 1024 * 1024
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pose_model_path
+    global pose_model_path, pose_model_preflight_ok, pose_model_error
     settings = get_settings()
+    pose_model_preflight_ok = False
+    pose_model_error = None
     models_dir = settings.models_dir
     if not models_dir.is_absolute():
         models_dir = BASE_DIR / models_dir
@@ -54,8 +60,15 @@ async def lifespan(app: FastAPI):
             settings.pose_model_filename,
             settings.pose_model_url,
         )
+        # Verify the actual Tasks model initializes at startup; each session
+        # still receives its own PoseGate/landmarker instance.
+        probe = await asyncio.to_thread(PoseGate, model_path=pose_model_path)
+        await asyncio.to_thread(probe.close)
+        pose_model_preflight_ok = True
+        logger.info("MediaPipe PoseLandmarker startup preflight succeeded")
     except Exception as exc:
-        logger.error("Could not download/load MediaPipe pose model: %s", exc)
+        pose_model_error = type(exc).__name__
+        logger.error("MediaPipe PoseLandmarker startup preflight failed (%s)", pose_model_error)
         pose_model_path = None
     yield
 
@@ -83,11 +96,31 @@ async def serve_index() -> FileResponse:
 @app.get("/health")
 async def health() -> dict:
     settings = get_settings()
+    webhook_configured = bool(settings.alert_webhook_url)
+    twilio_configured = bool(
+        settings.twilio_account_sid
+        and settings.twilio_auth_token
+        and settings.twilio_from_number
+        and settings.twilio_to_number
+    )
+    if not settings.gemini_enabled:
+        gemini_status = "DISABLED"
+    elif not settings.gemini_key_configured:
+        gemini_status = "UNCONFIGURED"
+    else:
+        gemini_status = "CONFIGURED_NOT_YET_VERIFIED"
     return {
-        "status": "ok",
-        "model_ready": pose_model_path is not None,
-        "gemini_configured": settings.gemini_enabled and bool(settings.gemini_api_key),
+        "status": "ok" if pose_model_preflight_ok else "degraded",
+        "model_ready": pose_model_preflight_ok,
+        "model_file_ready": pose_model_path is not None,
+        "model_error": pose_model_error,
+        "gemini_configured": settings.gemini_ready,
+        "gemini_status": gemini_status,
         "gemini_model": settings.gemini_model,
+        "alert_webhook_configured": webhook_configured,
+        "twilio_configured": twilio_configured,
+        "alert_delivery_configured": webhook_configured or twilio_configured,
+        "video_processing": "local_by_default",
     }
 
 
@@ -119,8 +152,15 @@ class MonitorSession:
         self.gemini_last_duration_ms: Optional[int] = None
         self.gemini_input_tokens: Optional[int] = None
         self.gemini_output_tokens: Optional[int] = None
+        self.gemini_thinking_tokens: Optional[int] = None
         self._gemini_retry_after_mono: float = 0.0
-        self.gemini_status = "IDLE" if self.settings.gemini_enabled else "DISABLED"
+        self.gemini_status = (
+            "DISABLED" if not self.settings.gemini_enabled
+            else "UNCONFIGURED" if not self.settings.gemini_key_configured
+            else "IDLE"
+        )
+        self._gemini_successful = False
+        self._last_local_fallback_person_state: Optional[bool] = None
 
         self._ws_lock = asyncio.Lock()
         self._vlm_task: Optional[asyncio.Task] = None
@@ -184,6 +224,12 @@ class MonitorSession:
                 "diagnostics": {
                     "vision": {
                         "frames_received": self.frames_received,
+                        "camera_width": self.last_client_diagnostics.get("camera_width"),
+                        "camera_height": self.last_client_diagnostics.get("camera_height"),
+                        "outgoing_width": self.last_client_diagnostics.get("outgoing_width"),
+                        "outgoing_height": self.last_client_diagnostics.get("outgoing_height"),
+                        "frame_fit_mode": self.last_client_diagnostics.get("frame_fit_mode"),
+                        "preview_mirrored": self.last_client_diagnostics.get("preview_mirrored"),
                         "frames_decoded": self.pose_gate.total_frames,
                         "model_initialized": self.pose_gate.initialized,
                         "poses_detected": metrics.pose_count if metrics else 0,
@@ -200,6 +246,7 @@ class MonitorSession:
                         "duration_ms": self.gemini_last_duration_ms,
                         "input_tokens": self.gemini_input_tokens,
                         "output_tokens": self.gemini_output_tokens,
+                        "thinking_tokens": self.gemini_thinking_tokens,
                         "error": self.gemini_last_error,
                     },
                     "voice": self.last_client_diagnostics,
@@ -216,6 +263,9 @@ class MonitorSession:
 
         if not self.settings.gemini_enabled:
             self.gemini_status = "DISABLED"
+            return
+        if not self.settings.gemini_key_configured:
+            self.gemini_status = "UNCONFIGURED"
             return
 
         if not self.pose_gate.buffer:
@@ -268,10 +318,12 @@ class MonitorSession:
                 self.cost_uncertain = True
             self.last_evidence_needs_review = result.evidence_needs_review
             self.gemini_status = "SUCCESS"
+            self._gemini_successful = True
             self.gemini_last_success_at = datetime.now(timezone.utc).isoformat()
             self.gemini_last_duration_ms = result.request_duration_ms
             self.gemini_input_tokens = result.input_tokens
             self.gemini_output_tokens = result.output_tokens
+            self.gemini_thinking_tokens = result.thinking_tokens
             self.gemini_last_error = None
             logger.info(
                 "Gemini request completed: model=%s duration_ms=%d input_tokens=%s output_tokens=%s scores=%s",
@@ -287,6 +339,8 @@ class MonitorSession:
                     "type": "vlm_result",
                     "narrative": result.narrative,
                     "scores": result.scores_ui,
+                    "classification_source": "GEMINI",
+                    "is_simulated": False,
                     "evidence_needs_review": result.evidence_needs_review,
                     "cost_usd": round(self.total_cost_usd, 6),
                     "cost_uncertain": self.cost_uncertain,
@@ -301,15 +355,19 @@ class MonitorSession:
             self.gemini_last_duration_ms = int(
                 (time.perf_counter() - started) * 1000
             )
-            self.gemini_last_error = f"{type(exc).__name__}: {exc}"[:400]
+            self.gemini_last_error = (
+                f"{type(exc).__name__}: Gemini request failed. Check server logs for details."
+            )
             self._gemini_retry_after_mono = time.monotonic() + 5.0
             self.queued_trigger = None
             logger.error(
-                "Gemini request failed: model=%s duration_ms=%d error=%s",
+                "Gemini request failed: model=%s duration_ms=%d error_type=%s",
                 self.settings.gemini_model,
                 self.gemini_last_duration_ms,
-                self.gemini_last_error,
+                type(exc).__name__,
             )
+            if not self._gemini_successful and self.last_pose_metrics is not None:
+                await self._send_local_pose_fallback(self.last_pose_metrics.person_present)
         finally:
             self.vlm_in_flight = False
             await self.send_json(
@@ -328,7 +386,30 @@ class MonitorSession:
                 self.queued_trigger = None
                 await self._maybe_start_vlm(next_trigger, bypass_cooldown=False)
 
+    async def _send_local_pose_fallback(self, person_present: bool) -> None:
+        """Display a truthful local-only presence result when Gemini is unavailable."""
+        narrative = (
+            "LOCAL POSE ONLY: PERSON VISIBLE; ACTIVITY CLASSIFICATION REQUIRES GEMINI."
+            if person_present
+            else "LOCAL POSE ONLY: NO PERSON VISIBLE IN THE CURRENT CAMERA FRAME."
+        )
+        await self.send_json(
+            {
+                "type": "vlm_result",
+                "narrative": narrative,
+                "classification_source": "LOCAL_POSE_ONLY",
+                "is_simulated": False,
+                "cost_usd": round(self.total_cost_usd, 6),
+                "cost_uncertain": self.cost_uncertain,
+                "footer_text": "LOCAL POSE ONLY / GEMINI UNAVAILABLE",
+            }
+        )
+
     async def handle_frame_bytes(self, jpeg_bytes: bytes) -> None:
+        if not jpeg_bytes:
+            raise ValueError("JPEG frame is empty")
+        if len(jpeg_bytes) > MAX_FRAME_BYTES:
+            raise ValueError("JPEG frame exceeds the 3 MiB limit")
         stage1 = await asyncio.to_thread(
             self.pose_gate.process_frame,
             jpeg_bytes,
@@ -353,6 +434,20 @@ class MonitorSession:
         self.last_footer_text = f"{stage1.trigger_label} / {stage1.stage1_ms} MS"
         await self._send_telemetry_tick()
 
+        gemini_unavailable = (
+            not self.settings.gemini_ready
+            or (self.gemini_status == "ERROR" and not self._gemini_successful)
+        )
+        if gemini_unavailable:
+            person_state = bool(stage1.metrics.person_present)
+            if (
+                frame_index == 1
+                or frame_index % 20 == 0
+                or person_state != self._last_local_fallback_person_state
+            ):
+                self._last_local_fallback_person_state = person_state
+                await self._send_local_pose_fallback(person_state)
+
         if stage1.should_call_vlm and stage1.trigger_label != TRIGGER_NO_CHANGE:
             await self._maybe_start_vlm(
                 stage1.trigger_label,
@@ -374,11 +469,14 @@ class MonitorSession:
         self.last_footer_text = "MOVEMENT / POSTURE CHANGE / 180 MS"
         self.last_evidence_needs_review = False
 
+        self.escalation.simulation_mode = True
         await self.send_json(
             {
                 "type": "vlm_result",
                 "narrative": narrative,
                 "scores": synthetic_scores,
+                "classification_source": "SIMULATED",
+                "is_simulated": True,
                 "evidence_needs_review": False,
                 "cost_usd": round(self.total_cost_usd, 6),
                 "cost_uncertain": self.cost_uncertain,
@@ -388,9 +486,14 @@ class MonitorSession:
         await self.escalation.on_vlm_result(synthetic_scores, narrative)
 
     async def handle_reset(self) -> None:
-        if self._vlm_task and not self._vlm_task.done():
-            self._vlm_task.cancel()
+        task = self._vlm_task
+        self._vlm_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         self.vlm_in_flight = False
+        self._gemini_successful = False
+        self._last_local_fallback_person_state = None
         self.queued_trigger = None
         self.last_vlm_t_mono = None
         self.session_start_mono = time.monotonic()
@@ -398,11 +501,16 @@ class MonitorSession:
         self.cost_uncertain = False
         self.last_footer_text = "SYSTEM RESET / 0 MS"
         self.last_evidence_needs_review = False
-        self.gemini_status = "IDLE" if self.settings.gemini_enabled else "DISABLED"
+        self.gemini_status = (
+            "DISABLED" if not self.settings.gemini_enabled
+            else "UNCONFIGURED" if not self.settings.gemini_key_configured
+            else "IDLE"
+        )
         self.gemini_last_error = None
         self.gemini_last_duration_ms = None
         self.gemini_input_tokens = None
         self.gemini_output_tokens = None
+        self.gemini_thinking_tokens = None
         self._gemini_retry_after_mono = 0.0
         self.last_pose_metrics = None
         self.frames_received = 0
@@ -424,6 +532,12 @@ class MonitorSession:
                 "stt_start_delay_ms",
                 "last_transcript",
                 "last_recognition_error",
+                "camera_width",
+                "camera_height",
+                "outgoing_width",
+                "outgoing_height",
+                "frame_fit_mode",
+                "preview_mirrored",
             )
         }
         logger.info(
@@ -457,7 +571,7 @@ class MonitorSession:
                     if not ok:
                         await asyncio.sleep(0.25)
                         continue
-                    resized = cv2.resize(frame, (640, 360))
+                    resized = fit_frame_letterbox(frame, 640, 360)
                     ok_enc, buf = cv2.imencode(
                         ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 75]
                     )
@@ -493,16 +607,58 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.accept()
         session = MonitorSession(websocket)
         await session.start_backend_video_if_configured()
+        await session.send_json(
+            {
+                "type": "runtime_status",
+                "model_initialized": session.pose_gate.initialized,
+                "gemini_status": session.gemini_status,
+                "gemini_model": session.settings.gemini_model,
+                "alert_delivery_configured": bool(
+                    session.settings.alert_webhook_url
+                    or (
+                        session.settings.twilio_account_sid
+                        and session.settings.twilio_auth_token
+                        and session.settings.twilio_from_number
+                        and session.settings.twilio_to_number
+                    )
+                ),
+                "video_processing": "local_by_default",
+            }
+        )
+        await session._send_telemetry_tick()
         while not session._closed:
             data = await websocket.receive_json()
+            if not isinstance(data, dict):
+                await session.send_json(
+                    {"type": "diagnostic_error", "area": "websocket", "error": "Expected a JSON object"}
+                )
+                continue
             msg_type = data.get("type")
 
             if msg_type == "frame":
                 session.frames_received += 1
                 b64 = data.get("jpeg_b64", "")
+                if b64 and not isinstance(b64, str):
+                    await session.send_json(
+                        {
+                            "type": "diagnostic_error",
+                            "area": "vision",
+                            "error": "JPEG frame payload must be a Base64 string",
+                        }
+                    )
+                    continue
                 if b64:
                     if "," in b64:
                         b64 = b64.split(",", 1)[1]
+                    if len(b64) > ((MAX_FRAME_BYTES + 2) // 3) * 4:
+                        await session.send_json(
+                            {
+                                "type": "diagnostic_error",
+                                "area": "vision",
+                                "error": "Encoded frame exceeds the 3 MiB limit",
+                            }
+                        )
+                        continue
                     try:
                         jpeg_bytes = base64.b64decode(b64, validate=True)
                     except (binascii.Error, ValueError) as exc:

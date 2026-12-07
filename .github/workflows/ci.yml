@@ -1,0 +1,71 @@
+name: WatchLine CI
+
+on:
+  push:
+    branches:
+      - main
+      - "fix/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q backend tests
+
+      - name: Run Python test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify Vercel headless OpenCV and MediaPipe runtime
+        run: |
+          python -m pip uninstall -y opencv-contrib-python
+          python -m pip install --no-deps opencv-contrib-python-headless==4.10.0.84
+          python - <<'PY'
+          from pathlib import Path
+          import cv2
+          from backend.pose_gate import PoseGate
+
+          build = cv2.getBuildInformation()
+          if "GUI:                           NONE" not in build and "GUI: NONE" not in build:
+              raise RuntimeError("OpenCV did not load a headless build")
+          detector = PoseGate(model_path=Path("models/pose_landmarker_lite.task"))
+          if not detector.initialized:
+              raise RuntimeError("MediaPipe PoseLandmarker failed to initialize")
+          detector.close()
+          print("Headless OpenCV and MediaPipe model initialization passed.")
+          PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check static/camera-framing.js
+          node --check static/app.js
+
+      - name: Run camera framing tests
+        run: node --test tests/test_camera_framing.js
