@@ -3,6 +3,10 @@ import {
   cameraErrorMessage,
   cameraPreviewState,
 } from "./camera-framing.mjs";
+import {
+  isValidActivityScores,
+  rankActivityScores,
+} from "./activity-scores.mjs";
 
 (() => {
   "use strict";
@@ -136,6 +140,8 @@ import {
   let alertActive = false;
 
   let currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+  let hasScoreResult = false;
+  let scoreSource = "unavailable";
 
   // Persistent DOM row map keyed by class_id
   const barRows = new Map();
@@ -149,8 +155,7 @@ import {
       row.setAttribute("aria-label", label);
       row.setAttribute("aria-valuemin", "0");
       row.setAttribute("aria-valuemax", "100");
-      row.setAttribute("aria-valuenow", "0");
-      row.setAttribute("aria-valuetext", "0.0 percent");
+      row.setAttribute("aria-valuetext", "Activity score unavailable until a valid analysis is returned");
       row.style.transform = `translateY(${index * ROW_STRIDE_PX}px)`;
 
       const fill = document.createElement("div");
@@ -158,23 +163,45 @@ import {
 
       const text = document.createElement("div");
       text.className = "bar-label";
-      text.textContent = `0.0% ${label}`;
+      text.textContent = `—% ${label}`;
 
       row.appendChild(fill);
       row.appendChild(text);
       barsContainerEl.appendChild(row);
       barRows.set(label, { row, fill, text });
     });
-    renderBars(currentScores);
+    renderBars();
   }
 
-  function renderBars(scores) {
-    currentScores = { ...currentScores, ...scores };
-    const possibleFallScore = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
-    const fallAlertOverride = escalationState !== "MONITORING" || possibleFallScore >= 45.0;
+  function renderBars(scores = null, source = "gemini") {
+    if (scores !== null) {
+      if (isValidActivityScores(scores, CLASS_LABELS)) {
+        currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, scores[label]]));
+        hasScoreResult = true;
+        scoreSource = source;
+      } else {
+        currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+        hasScoreResult = false;
+        scoreSource = "unavailable";
+      }
+    }
 
-    const ranked = [...CLASS_LABELS].sort(
-      (a, b) => Number(currentScores[b] || 0) - Number(currentScores[a] || 0)
+    const possibleFallScore = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
+    const fallAlertOverride =
+      hasScoreResult &&
+      (escalationState !== "MONITORING" || possibleFallScore >= 45.0);
+
+    const ranked = hasScoreResult
+      ? rankActivityScores(currentScores, CLASS_LABELS)
+      : [...CLASS_LABELS];
+
+    barsContainerEl.classList.toggle("scores-unavailable", !hasScoreResult);
+    barsContainerEl.dataset.scoreSource = scoreSource;
+    barsContainerEl.setAttribute(
+      "aria-label",
+      hasScoreResult
+        ? `Activity confidence percentages from ${scoreSource} analysis`
+        : "Activity percentages unavailable until a valid Gemini analysis is received"
     );
 
     ranked.forEach((label, rankIndex) => {
@@ -183,17 +210,26 @@ import {
       if (!entry) return;
 
       const { row, fill, text } = entry;
-      const y = rankIndex * ROW_STRIDE_PX;
-      row.style.transform = `translateY(${y}px)`;
-      fill.style.width = `${val.toFixed(1)}%`;
-      text.textContent = `${val.toFixed(1)}% ${label}`;
-      row.setAttribute("aria-valuenow", val.toFixed(1));
-      row.setAttribute("aria-valuetext", `${val.toFixed(1)} percent`);
+      row.style.transform = `translateY(${rankIndex * ROW_STRIDE_PX}px)`;
+      fill.style.width = hasScoreResult ? `${val.toFixed(1)}%` : "0%";
+
+      if (hasScoreResult) {
+        text.textContent = `${val.toFixed(1)}% ${label}`;
+        row.setAttribute("aria-valuenow", val.toFixed(1));
+        row.setAttribute("aria-valuetext", `${val.toFixed(1)} percent`);
+      } else {
+        text.textContent = `—% ${label}`;
+        row.removeAttribute("aria-valuenow");
+        row.setAttribute(
+          "aria-valuetext",
+          "Activity score unavailable until a valid analysis is returned"
+        );
+      }
 
       row.classList.remove("is-alert", "is-top");
-      if (label === "POSSIBLE FALL · REVIEW" && fallAlertOverride) {
+      if (hasScoreResult && label === "POSSIBLE FALL · REVIEW" && fallAlertOverride) {
         row.classList.add("is-alert");
-      } else if (rankIndex === 0 && !fallAlertOverride) {
+      } else if (hasScoreResult && rankIndex === 0 && !fallAlertOverride) {
         row.classList.add("is-top");
       }
     });
@@ -501,10 +537,15 @@ import {
             running &&
             !hasNarrative &&
             !alertActive &&
-            serverDiagnostics.gemini?.status === "DISABLED"
+            ["DISABLED", "UNCONFIGURED"].includes(serverDiagnostics.gemini?.status)
           ) {
+            hasScoreResult = false;
+            scoreSource = "unavailable";
+            renderBars();
             narrativeTextEl.textContent =
-              "LOCAL VISION MONITORING ACTIVE. GEMINI ANALYSIS DISABLED.";
+              serverDiagnostics.gemini?.status === "DISABLED"
+                ? "LOCAL VISION ACTIVE. GEMINI IS DISABLED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE."
+                : "LOCAL VISION ACTIVE. GEMINI API KEY IS NOT CONFIGURED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE.";
             narrativeTextEl.classList.remove("is-muted");
           }
           renderDiagnostics();
@@ -534,7 +575,11 @@ import {
         }
       } else if (msg.type === "vlm_result") {
         hasNarrative = true;
-        if (String(msg.narrative || "").startsWith("SIMULATED FALL EVENT")) {
+        const isSimulation =
+          msg.is_simulated === true ||
+          msg.classification_source === "SIMULATED" ||
+          String(msg.narrative || "").startsWith("SIMULATED FALL EVENT");
+        if (isSimulation) {
           isSimulatedMode = true;
           modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
         }
@@ -545,7 +590,12 @@ import {
           footerTextEl.textContent = msg.footer_text;
         }
         if (msg.scores) {
-          renderBars(msg.scores);
+          renderBars(msg.scores, isSimulation ? "simulation" : "gemini");
+        } else if (msg.classification_source === "LOCAL_POSE_ONLY") {
+          hasScoreResult = false;
+          scoreSource = "unavailable";
+          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+          renderBars();
         }
       } else if (msg.type === "diagnostic_error") {
         narrativeTextEl.textContent = `${String(msg.area || "SYSTEM").toUpperCase()} ERROR: ${msg.error}`;
@@ -559,7 +609,7 @@ import {
         }
         escalationState = msg.state || "MONITORING";
         alertActive = Boolean(msg.alert_active);
-        renderBars(currentScores);
+        renderBars();
 
         if (msg.speak_text) {
           speakAndMaybeListen(msg.speak_text, msg.listen_sec);
@@ -887,8 +937,10 @@ import {
     metricCostEl.textContent = "$0.000000";
     footerTextEl.textContent = "SYSTEM RESET / 0 MS";
 
-    const resetScores = Object.fromEntries(CLASS_LABELS.map((l) => [l, 0.0]));
-    renderBars(resetScores);
+    currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+    hasScoreResult = false;
+    scoreSource = "unavailable";
+    renderBars();
 
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "reset" }));
