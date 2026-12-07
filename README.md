@@ -6,7 +6,7 @@ The application combines a local MediaPipe Tasks PoseLandmarker motion gate, opt
 
 ## Requirements
 
-- Python 3.11
+- Python 3.12
 - Node.js 20+ (only needed for the standalone camera-framing tests)
 - Chrome or Edge recommended for camera and Web Speech API support
 - Camera permission; microphone permission is requested by browser speech recognition when voice interaction begins
@@ -14,7 +14,7 @@ The application combines a local MediaPipe Tasks PoseLandmarker motion gate, opt
 ## Setup on Windows PowerShell
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
