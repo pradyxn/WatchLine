@@ -51,6 +51,16 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 Open http://localhost:8000. Use **START** to begin camera monitoring, **SIMULATE FALL** to exercise the voice/escalation UI, and **RESET** to end the simulation and return to normal monitoring. A simulated event is explicitly labelled and external webhook/SMS delivery is always suppressed until reset.
 
+## Deploy to Vercel
+
+The repository includes a Vercel FastAPI entrypoint in `pyproject.toml` and a custom install script that replaces MediaPipe's GUI-enabled OpenCV dependency with the contrib/headless wheel. This is required because the Vercel Linux function runtime does not provide `libGL.so.1`.
+
+The Vercel project must use Python 3.12 or later, Fluid Compute, and the install command in `vercel.json`. The app uses ASGI WebSockets; Vercel supports WebSocket connections on Fluid Compute, but each connection is bound to one function instance and is subject to the function's maximum duration. Clients reconnect automatically; session state is per connection.
+
+**Activity percentages require a Gemini API key.** Add `GEMINI_API_KEY` as an encrypted Vercel environment variable for Production and Preview, and set `GEMINI_ENABLED=true`. Do this in Vercel Project Settings → Environment Variables; never place the key in Git, a browser variable, screenshots, or chat. Without that variable, local MediaPipe pose detection still runs, but the eight activity percentages correctly display as unavailable rather than invented values. A successful Gemini response is required before the dashboard displays model percentages.
+
+After adding or changing the key, redeploy so the serverless function receives the new environment. Check `/health` for `gemini_status` and the dashboard diagnostics for the last successful analysis. `CONFIGURED_NOT_YET_VERIFIED` means the key is present but has not yet passed a live API request.
+
 ## Runtime status
 
 - /health distinguishes MediaPipe model preflight, Gemini disabled/unconfigured/configured-but-not-yet-verified, and configured alert destinations.
