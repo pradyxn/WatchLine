@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from collections import deque
 
-from backend.main import MonitorSession
+from backend.main import MonitorSession, websocket_origin_allowed
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 
@@ -17,6 +17,23 @@ class FakeWebSocket:
 
 
 class MonitorSessionWebSocketTests(unittest.IsolatedAsyncioTestCase):
+    def test_websocket_origin_must_match_local_app_origin(self):
+        self.assertTrue(websocket_origin_allowed(
+            "http://127.0.0.1:8000", "http", "127.0.0.1:8000"
+        ))
+        self.assertTrue(websocket_origin_allowed(
+            None, "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "https://attacker.example", "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "http://127.0.0.1:9000", "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "not a URL", "http", "127.0.0.1:8000"
+        ))
+
     async def test_session_requires_an_accepted_websocket(self):
         websocket = FakeWebSocket(
             WebSocketState.CONNECTING,
