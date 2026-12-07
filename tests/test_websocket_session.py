@@ -1,7 +1,9 @@
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+from collections import deque
 
-from backend.main import MonitorSession
+from backend.main import MonitorSession, websocket_origin_allowed
+from backend.config import Settings
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 
@@ -16,6 +18,28 @@ class FakeWebSocket:
 
 
 class MonitorSessionWebSocketTests(unittest.IsolatedAsyncioTestCase):
+    def create_session(self, websocket):
+        safe_settings = Settings(_env_file=None, gemini_enabled=False)
+        with patch("backend.main.get_settings", return_value=safe_settings):
+            return MonitorSession(websocket)
+
+    def test_websocket_origin_must_match_local_app_origin(self):
+        self.assertTrue(websocket_origin_allowed(
+            "http://127.0.0.1:8000", "http", "127.0.0.1:8000"
+        ))
+        self.assertTrue(websocket_origin_allowed(
+            None, "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "https://attacker.example", "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "http://127.0.0.1:9000", "http", "127.0.0.1:8000"
+        ))
+        self.assertFalse(websocket_origin_allowed(
+            "not a URL", "http", "127.0.0.1:8000"
+        ))
+
     async def test_session_requires_an_accepted_websocket(self):
         websocket = FakeWebSocket(
             WebSocketState.CONNECTING,
@@ -55,6 +79,45 @@ class MonitorSessionWebSocketTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(session._closed)
         await session.close()
+
+    async def test_concurrent_sessions_do_not_share_state_or_pose_buffers(self):
+        class IsolatedPoseGate:
+            def __init__(self, **_kwargs):
+                self.buffer = deque(maxlen=60)
+                self.total_frames = 0
+
+            def get_latest_jpeg(self):
+                return None
+
+            def get_buffer_snapshot(self):
+                return list(self.buffer)
+
+            def reset(self):
+                self.buffer.clear()
+                self.total_frames = 0
+
+            def close(self):
+                pass
+
+        with patch("backend.main.PoseGate", side_effect=IsolatedPoseGate):
+            first = MonitorSession(
+                FakeWebSocket(WebSocketState.CONNECTED, WebSocketState.CONNECTED)
+            )
+            second = MonitorSession(
+                FakeWebSocket(WebSocketState.CONNECTED, WebSocketState.CONNECTED)
+            )
+
+        self.assertIsNot(first.pose_gate, second.pose_gate)
+        self.assertIsNot(first.pose_gate.buffer, second.pose_gate.buffer)
+        self.assertIsNot(first.escalation, second.escalation)
+        first.total_cost_usd = 5.0
+        first.frames_received = 10
+        first.escalation.latest_scores["POSSIBLE FALL · REVIEW"] = 95.0
+        self.assertEqual(second.total_cost_usd, 0.0)
+        self.assertEqual(second.frames_received, 0)
+        self.assertEqual(second.escalation.latest_scores, {})
+        await first.close()
+        await second.close()
 
     async def test_disabled_gemini_does_not_schedule_analysis(self):
         websocket = FakeWebSocket(

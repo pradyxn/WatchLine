@@ -13,6 +13,8 @@ from typing import Deque, Optional, Tuple
 import cv2
 import numpy as np
 
+from backend.frame_utils import MAX_FRAME_PIXELS, MAX_FRAME_SIDE
+
 logger = logging.getLogger(__name__)
 
 # Core MediaPipe Pose landmark indices
@@ -190,8 +192,17 @@ class PoseGate:
         if bgr_image.ndim != 3 or bgr_image.shape[2] != 3 or bgr_image.dtype != np.uint8:
             raise ValueError("Decoded frame must be a 3-channel uint8 image")
 
-        rgb_image = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB)
         frame_height, frame_width = bgr_image.shape[:2]
+        if (
+            frame_width > MAX_FRAME_SIDE
+            or frame_height > MAX_FRAME_SIDE
+            or frame_width * frame_height > MAX_FRAME_PIXELS
+        ):
+            raise ValueError(
+                f"Decoded frame dimensions {frame_width}x{frame_height} exceed the processing limit."
+            )
+
+        rgb_image = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2RGB)
         landmarks, pose_count = self._detect_landmarks(rgb_image)
 
         metrics = self._compute_metrics(

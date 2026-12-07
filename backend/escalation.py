@@ -41,6 +41,8 @@ class EscalationEvent:
     countdown_sec: Optional[int] = None
     speak_text: Optional[str] = None
     listen_sec: Optional[int] = None
+    dispatch_status: Optional[str] = None
+    simulated: bool = False
 
     def to_ws_dict(self) -> dict:
         return {
@@ -50,6 +52,8 @@ class EscalationEvent:
             "countdown_sec": self.countdown_sec,
             "speak_text": self.speak_text,
             "listen_sec": self.listen_sec,
+            "dispatch_status": self.dispatch_status,
+            "simulated": self.simulated,
         }
 
 
@@ -75,10 +79,15 @@ class EscalationManager:
 
         self.latest_scores: Dict[str, float] = {}
         self.latest_narrative: str = ""
+        self.simulation_mode: bool = False
 
         self._review_task: Optional[asyncio.Task] = None
         self._escalation_task: Optional[asyncio.Task] = None
         self._dispatch_task: Optional[asyncio.Task] = None
+
+    async def _emit_event(self, event: EscalationEvent) -> None:
+        event.simulated = event.simulated or self.simulation_mode
+        await self._emit(event)
 
     @property
     def is_alert_active(self) -> bool:
@@ -92,19 +101,19 @@ class EscalationManager:
             STATE_VOICE_ESCALATION,
         )
 
-    def _cancel_timers(self) -> None:
-        if self._review_task and not self._review_task.done():
-            self._review_task.cancel()
+    async def _cancel_timers(self) -> None:
+        current = asyncio.current_task()
+        tasks = (self._review_task, self._escalation_task, self._dispatch_task)
         self._review_task = None
-
-        if self._escalation_task and not self._escalation_task.done():
-            self._escalation_task.cancel()
         self._escalation_task = None
-
-        if self._dispatch_task and not self._dispatch_task.done():
-            self._dispatch_task.cancel()
         self._dispatch_task = None
         self.countdown_sec = None
+        pending = [task for task in tasks if task is not None and task is not current]
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def close(self) -> None:
         tasks = (
@@ -127,13 +136,14 @@ class EscalationManager:
             )
 
     async def reset(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_MONITORING
         self.consecutive_fall_count = 0
         self.dismissed_cooldown_until = 0.0
         self.latest_scores = {}
         self.latest_narrative = ""
-        await self._emit(
+        self.simulation_mode = False
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_MONITORING,
                 alert_active=False,
@@ -148,7 +158,9 @@ class EscalationManager:
         scores_ui: Dict[str, float],
         narrative: str,
         now_mono: Optional[float] = None,
+        simulated: bool = False,
     ) -> None:
+        self.simulation_mode = self.simulation_mode or bool(simulated)
         now = now_mono if now_mono is not None else time.monotonic()
         self.latest_scores = scores_ui
         self.latest_narrative = narrative
@@ -168,10 +180,10 @@ class EscalationManager:
             STATE_DISPATCHED,
         ):
             if upright_sum >= 65.0 and possible_fall < 20.0:
-                self._cancel_timers()
+                await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
-                await self._emit(
+                await self._emit_event(
                     EscalationEvent(
                         state=STATE_MONITORING,
                         alert_active=False,
@@ -202,10 +214,10 @@ class EscalationManager:
             if possible_fall >= 45.0:
                 await self._enter_voice_check_1()
             else:
-                self._cancel_timers()
+                await self._cancel_timers()
                 self.state = STATE_MONITORING
                 self.consecutive_fall_count = 0
-                await self._emit(
+                await self._emit_event(
                     EscalationEvent(
                         state=STATE_MONITORING,
                         alert_active=False,
@@ -233,11 +245,11 @@ class EscalationManager:
         text = transcript.strip()
 
         if AFFIRMATIVE_RE.search(text):
-            self._cancel_timers()
+            await self._cancel_timers()
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
             self.dismissed_cooldown_until = now + 12.0
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_MONITORING,
                     alert_active=False,
@@ -261,10 +273,10 @@ class EscalationManager:
         if possible_fall >= 45.0 or lying_resting >= 50.0:
             await self._enter_voice_escalation()
         else:
-            self._cancel_timers()
+            await self._cancel_timers()
             self.state = STATE_MONITORING
             self.consecutive_fall_count = 0
-            await self._emit(
+            await self._emit_event(
                 EscalationEvent(
                     state=STATE_MONITORING,
                     alert_active=False,
@@ -275,9 +287,9 @@ class EscalationManager:
             )
 
     async def _enter_fall_review(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_FALL_REVIEW
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_FALL_REVIEW,
                 alert_active=True,
@@ -298,9 +310,9 @@ class EscalationManager:
         self._review_task = asyncio.create_task(_delayed_confirm())
 
     async def _enter_voice_check_1(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_VOICE_CHECK_1
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_VOICE_CHECK_1,
                 alert_active=True,
@@ -311,10 +323,10 @@ class EscalationManager:
         )
 
     async def _enter_voice_escalation(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_VOICE_ESCALATION
         self.countdown_sec = 15
-        await self._emit(
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_VOICE_ESCALATION,
                 alert_active=True,
@@ -337,7 +349,7 @@ class EscalationManager:
                     if remaining == 0:
                         await self._enter_dispatched()
                         return
-                    await self._emit(
+                    await self._emit_event(
                         EscalationEvent(
                             state=STATE_VOICE_ESCALATION,
                             alert_active=True,
@@ -352,20 +364,67 @@ class EscalationManager:
         self._escalation_task = asyncio.create_task(_countdown_loop())
 
     async def _enter_dispatched(self) -> None:
-        self._cancel_timers()
+        await self._cancel_timers()
         self.state = STATE_DISPATCHED
-        await self._emit(
+        webhook_configured = bool(self.settings.alert_webhook_url)
+        twilio_configured = all((
+            self.settings.twilio_account_sid,
+            self.settings.twilio_auth_token,
+            self.settings.twilio_from_number,
+            self.settings.twilio_to_number,
+        ))
+        providers_configured = webhook_configured or twilio_configured
+
+        if self.simulation_mode:
+            speak_text = "This is a simulated fall. No external alert will be sent."
+            dispatch_status = "SIMULATION_SUPPRESSED"
+        elif not providers_configured:
+            speak_text = "No external alert provider is configured. No notification has been sent."
+            dispatch_status = "NOT_CONFIGURED"
+        else:
+            speak_text = "Attempting configured alert delivery. Provider acceptance is not yet confirmed."
+            dispatch_status = "ATTEMPTING"
+
+        await self._emit_event(
             EscalationEvent(
                 state=STATE_DISPATCHED,
                 alert_active=True,
-                countdown_sec=None,
-                speak_text="Alerting your family and emergency contacts now.",
-                listen_sec=None,
+                speak_text=speak_text,
+                dispatch_status=dispatch_status,
+                simulated=self.simulation_mode,
             )
         )
         self._dispatch_task = asyncio.create_task(self._dispatch_emergency_alerts())
 
     async def _dispatch_emergency_alerts(self) -> None:
+        if self.simulation_mode:
+            await self._emit_event(
+                EscalationEvent(
+                    state=STATE_DISPATCHED,
+                    alert_active=True,
+                    dispatch_status="SIMULATION_SUPPRESSED",
+                    simulated=True,
+                )
+            )
+            return
+
+        webhook_configured = bool(self.settings.alert_webhook_url)
+        twilio_configured = all((
+            self.settings.twilio_account_sid,
+            self.settings.twilio_auth_token,
+            self.settings.twilio_from_number,
+            self.settings.twilio_to_number,
+        ))
+        if not webhook_configured and not twilio_configured:
+            await self._emit_event(
+                EscalationEvent(
+                    state=STATE_DISPATCHED,
+                    alert_active=True,
+                    dispatch_status="NOT_CONFIGURED",
+                )
+            )
+            return
+
         snapshot_bytes = self._snapshot_provider()
         snapshot_b64 = (
             base64.b64encode(snapshot_bytes).decode("ascii") if snapshot_bytes else ""
@@ -377,25 +436,23 @@ class EscalationManager:
             "confidence": confidence,
             "snapshot_base64": snapshot_b64,
         }
+        provider_count = int(webhook_configured) + int(twilio_configured)
+        accepted = 0
 
-        dispatched_external = False
-
-        if self.settings.alert_webhook_url:
+        if webhook_configured:
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(self.settings.alert_webhook_url, json=payload)
-                    resp.raise_for_status()
-                logger.info("Dispatched fall alert to webhook %s", self.settings.alert_webhook_url)
-                dispatched_external = True
+                    response = await client.post(
+                        self.settings.alert_webhook_url,
+                        json=payload,
+                    )
+                    response.raise_for_status()
+                accepted += 1
+                logger.info("Webhook provider accepted the alert request.")
             except Exception as exc:
-                logger.error("Failed to dispatch webhook alert: %s", exc)
+                logger.error("Webhook alert request failed (%s).", type(exc).__name__)
 
-        if (
-            self.settings.twilio_account_sid
-            and self.settings.twilio_auth_token
-            and self.settings.twilio_from_number
-            and self.settings.twilio_to_number
-        ):
+        if twilio_configured:
             try:
                 twilio_url = (
                     f"https://api.twilio.com/2010-04-01/Accounts/"
@@ -406,7 +463,7 @@ class EscalationManager:
                     f"{self.latest_narrative or 'Possible fall detected.'}"
                 )
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(
+                    response = await client.post(
                         twilio_url,
                         auth=(
                             self.settings.twilio_account_sid,
@@ -418,15 +475,23 @@ class EscalationManager:
                             "Body": body,
                         },
                     )
-                    resp.raise_for_status()
-                logger.info("Dispatched Twilio SMS alert to %s", self.settings.twilio_to_number)
-                dispatched_external = True
+                    response.raise_for_status()
+                accepted += 1
+                logger.info("Twilio accepted the SMS request.")
             except Exception as exc:
-                logger.error("Failed to dispatch Twilio SMS alert: %s", exc)
+                logger.error("Twilio alert request failed (%s).", type(exc).__name__)
 
-        if not dispatched_external:
-            log_payload = {
-                **payload,
-                "snapshot_base64": f"<{len(snapshot_b64)} base64 chars>" if snapshot_b64 else "",
-            }
-            logger.warning("LOCAL DEMO DISPATCH PAYLOAD: %s", log_payload)
+        status = (
+            "ACCEPTED_BY_PROVIDER"
+            if accepted == provider_count
+            else "PARTIAL_ACCEPTED"
+            if accepted > 0
+            else "FAILED"
+        )
+        await self._emit_event(
+            EscalationEvent(
+                state=STATE_DISPATCHED,
+                alert_active=True,
+                dispatch_status=status,
+            )
+        )

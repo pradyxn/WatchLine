@@ -5,6 +5,22 @@ from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+PLACEHOLDER_GEMINI_KEYS = {
+    "",
+    "your_gemini_api_key_here",
+    "your_api_key_here",
+    "placeholder",
+    "changeme",
+    "none",
+}
+
+
+def is_real_gemini_key(value: Optional[str]) -> bool:
+    """Return false for empty and common example/template API-key values."""
+    normalized = (value or "").strip()
+    return bool(normalized) and normalized.lower() not in PLACEHOLDER_GEMINI_KEYS
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -12,17 +28,17 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Video Source ("browser" or integer camera index like "0" or RTSP URL)
+    # Video source: "browser" (default webcam), an OpenCV camera index, or RTSP URL.
     video_source: str = "browser"
 
-    # Google Gemini API
-    gemini_enabled: bool = True
+    # Optional Gemini analysis. Disabled until a real key is deliberately configured.
+    gemini_enabled: bool = False
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
-    gemini_input_cost_per_1m: float = 0.15
-    gemini_output_cost_per_1m: float = 0.60
+    gemini_input_cost_per_1m: float = 0.75
+    gemini_output_cost_per_1m: float = 3.75
 
-    # MediaPipe PoseLandmarker model
+    # MediaPipe PoseLandmarker model.
     models_dir: Path = Path("models")
     pose_model_filename: str = "pose_landmarker_lite.task"
     pose_model_url: str = (
@@ -30,15 +46,15 @@ class Settings(BaseSettings):
         "pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
     )
 
-    # Alerting & Notifications (Optional)
+    # Alerting & Notifications (Optional).
     alert_webhook_url: Optional[str] = None
     twilio_account_sid: Optional[str] = None
     twilio_auth_token: Optional[str] = None
     twilio_from_number: Optional[str] = None
     twilio_to_number: Optional[str] = None
 
-    # Server
-    host: str = "0.0.0.0"
+    # Local-only server by default.
+    host: str = "127.0.0.1"
     port: int = 8000
 
 

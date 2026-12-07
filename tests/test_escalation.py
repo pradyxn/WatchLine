@@ -23,7 +23,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         manager = EscalationManager(
-            settings=Settings(),
+            settings=Settings(_env_file=None),
             emit_callback=emit,
             request_vlm_callback=request_vlm,
             snapshot_provider=lambda: None,

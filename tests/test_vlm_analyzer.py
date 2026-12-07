@@ -1,9 +1,11 @@
 import unittest
+import asyncio
 
 import numpy as np
 
 from backend.pose_gate import BufferedFrame, PoseMetrics
-from backend.vlm_analyzer import sample_temporal_frames
+from backend.config import Settings, is_real_gemini_key
+from backend.vlm_analyzer import VLMAnalyzer, sample_temporal_frames
 
 
 def make_buffer(frame_count):
@@ -54,6 +56,17 @@ class TemporalSamplerTests(unittest.TestCase):
 
     def test_fewer_than_eight_frames_waits_for_more_input(self):
         self.assertEqual(sample_temporal_frames(make_buffer(7)), [])
+
+    def test_placeholder_gemini_key_never_creates_a_client(self):
+        settings = Settings(
+            gemini_enabled=True,
+            gemini_api_key="your_gemini_api_key_here",
+        )
+        analyzer = VLMAnalyzer(settings)
+        self.assertIsNone(analyzer.client)
+        self.assertFalse(is_real_gemini_key(settings.gemini_api_key))
+        with self.assertRaisesRegex(RuntimeError, "not configured"):
+            asyncio.run(analyzer.analyze_buffer(make_buffer(8), "TEST"))
 
 
 if __name__ == "__main__":

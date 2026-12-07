@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fall Detection &amp; Activity Telemetry</title>
+  <meta name="theme-color" content="#000000" />
+  <meta name="description" content="Local assistive fall-detection prototype with camera-based activity monitoring." />
+  <title>WatchLine | Fall Detection &amp; Activity Telemetry</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -14,17 +16,37 @@
 </head>
 <body>
   <div class="split-viewport">
-    <!-- Top Half (45vh): Live Camera Feed -->
-    <section class="camera-pane">
-      <video id="cameraVideo" autoplay playsinline muted></video>
+    <section class="camera-pane is-full-frame" id="cameraPane" aria-label="Camera preview and controls">
+      <video id="cameraVideo" autoplay playsinline muted aria-label="Live camera preview"></video>
       <canvas id="samplerCanvas" width="640" height="360" hidden></canvas>
 
       <div class="control-pill" role="toolbar" aria-label="Monitoring controls">
-        <button id="btnStartStop" type="button" class="pill-btn">START</button>
+        <button id="btnStartStop" type="button" class="pill-btn" aria-pressed="false">START</button>
         <button id="btnSimFall" type="button" class="pill-btn">SIMULATE FALL</button>
         <button id="btnReset" type="button" class="pill-btn">RESET</button>
       </div>
 
+      <div class="camera-setup-panel" aria-label="Camera setup">
+        <div class="camera-select-row">
+          <label for="cameraSelect">CAMERA</label>
+          <select id="cameraSelect" disabled>
+            <option value="">Default camera</option>
+          </select>
+        </div>
+        <label class="camera-option" for="fullFrameToggle">
+          <input id="fullFrameToggle" type="checkbox" checked />
+          <span>Show full camera frame</span>
+        </label>
+        <label class="camera-option" for="mirrorPreviewToggle">
+          <input id="mirrorPreviewToggle" type="checkbox" checked />
+          <span>Mirror preview (analysis stays unmirrored)</span>
+        </label>
+        <p class="framing-guide">
+          Keep your full body, including head and feet, inside the guide. Place the camera farther away and at waist-to-chest height. For a wider view, use a wide-angle camera; software cannot change the lens field of view.
+        </p>
+      </div>
+
+      <div id="modeStatus" class="mode-status" role="status" aria-live="polite">LOCAL · IDLE</div>
       <div id="voiceCaption" class="voice-caption" aria-live="polite" hidden></div>
       <details class="diagnostics-panel">
         <summary>DIAGNOSTICS</summary>
@@ -32,10 +54,10 @@
       </details>
     </section>
 
-    <!-- Bottom Half (55vh): Pure Black Monospace Telemetry Dashboard -->
     <main class="telemetry-pane">
+      <p class="safety-notice">ASSISTIVE PROTOTYPE · NOT A CERTIFIED MEDICAL OR EMERGENCY-RESPONSE SYSTEM · FALLS MAY BE MISSED</p>
       <div class="narrative-banner">
-        <p id="narrativeText" class="narrative-text is-muted">AWAITING CAMERA STREAM...</p>
+        <p id="narrativeText" class="narrative-text is-muted" aria-live="polite">AWAITING CAMERA STREAM...</p>
       </div>
 
       <div class="telemetry-strip">
@@ -53,8 +75,8 @@
         </div>
       </div>
 
-      <div id="barsContainer" class="bars-container" aria-label="Activity confidence rankings">
-        <!-- 8 persistent DOM rows created once in app.js -->
+      <div id="barsContainer" class="bars-container" role="list" aria-label="Activity confidence rankings">
+        <!-- Eight persistent rows are created once in app.js. -->
       </div>
 
       <footer class="footer-diagnostic">
@@ -63,6 +85,6 @@
     </main>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

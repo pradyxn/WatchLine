@@ -104,6 +104,15 @@ class PoseGateTests(unittest.TestCase):
         self.assertEqual(snapshot[0].frame_index, 2)
         self.assertEqual(gate.total_frames, 61)
 
+    def test_oversized_decoded_frame_is_rejected_before_inference(self):
+        detector = FixedLandmarker([])
+        gate = PoseGate(landmarker=detector)
+        oversized = encode_frame(np.zeros((4100, 4100, 3), dtype=np.uint8))
+
+        with self.assertRaisesRegex(ValueError, "exceed the processing limit"):
+            gate.process_frame(oversized, last_vlm_t_mono=None)
+        self.assertIsNone(detector.last_image)
+
     def test_invalid_jpeg_is_reported(self):
         gate = PoseGate(landmarker=FixedLandmarker([]))
         with self.assertRaisesRegex(ValueError, "decode JPEG"):

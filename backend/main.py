@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import logging
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import cv2
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -18,7 +17,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.websockets import WebSocketState
 
-from backend.config import get_settings
+from backend.config import get_settings, is_real_gemini_key
 from backend.escalation import EscalationEvent, EscalationManager
 from backend.pose_gate import (
     TRIGGER_NO_CHANGE,
@@ -27,6 +26,7 @@ from backend.pose_gate import (
     ensure_pose_model,
 )
 from backend.vlm_analyzer import UI_CLASS_LABELS, VLMAnalyzer
+from backend.frame_utils import decode_jpeg_base64, letterbox_bgr_frame
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,11 +38,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 pose_model_path: Optional[Path] = None
+pose_runtime_ready = False
+pose_runtime_error: Optional[str] = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global pose_model_path
+    global pose_model_path, pose_runtime_ready, pose_runtime_error
     settings = get_settings()
     models_dir = settings.models_dir
     if not models_dir.is_absolute():
@@ -54,10 +56,22 @@ async def lifespan(app: FastAPI):
             settings.pose_model_filename,
             settings.pose_model_url,
         )
+        probe = await asyncio.to_thread(PoseGate, model_path=pose_model_path)
+        pose_runtime_ready = probe.initialized
+        probe.close()
+        if not pose_runtime_ready:
+            raise RuntimeError("MediaPipe PoseLandmarker did not initialize.")
+        pose_runtime_error = None
+        logger.info("MediaPipe PoseLandmarker initialized successfully.")
     except Exception as exc:
-        logger.error("Could not download/load MediaPipe pose model: %s", exc)
+        logger.error("MediaPipe readiness check failed (%s)", type(exc).__name__)
         pose_model_path = None
-    yield
+        pose_runtime_ready = False
+        pose_runtime_error = type(exc).__name__
+    try:
+        yield
+    finally:
+        pose_runtime_ready = False
 
 
 app = FastAPI(title="Hybrid AI Fall Detection & Activity Monitor", lifespan=lifespan)
@@ -83,11 +97,30 @@ async def serve_index() -> FileResponse:
 @app.get("/health")
 async def health() -> dict:
     settings = get_settings()
+    gemini_configured = settings.gemini_enabled and is_real_gemini_key(
+        settings.gemini_api_key
+    )
     return {
-        "status": "ok",
-        "model_ready": pose_model_path is not None,
-        "gemini_configured": settings.gemini_enabled and bool(settings.gemini_api_key),
+        "status": "ready" if pose_runtime_ready else "degraded",
+        "mediapipe_status": "ready" if pose_runtime_ready else "unavailable",
+        "mediapipe_error": pose_runtime_error,
+        "model_ready": pose_runtime_ready,
+        "gemini_status": (
+            "CONFIGURED_NOT_TESTED"
+            if gemini_configured
+            else "DISABLED"
+            if not settings.gemini_enabled
+            else "UNCONFIGURED"
+        ),
+        "gemini_configured": gemini_configured,
         "gemini_model": settings.gemini_model,
+        "alert_webhook_configured": bool(settings.alert_webhook_url),
+        "twilio_configured": all((
+            settings.twilio_account_sid,
+            settings.twilio_auth_token,
+            settings.twilio_from_number,
+            settings.twilio_to_number,
+        )),
     }
 
 
@@ -99,7 +132,11 @@ class MonitorSession:
             raise RuntimeError("A monitoring session requires an accepted WebSocket")
         self.ws = websocket
         self.settings = get_settings()
-        self.pose_gate = PoseGate(model_path=pose_model_path)
+        try:
+            self.pose_gate = PoseGate(model_path=pose_model_path)
+        except Exception as exc:
+            logger.error("Session MediaPipe initialization failed (%s)", type(exc).__name__)
+            self.pose_gate = PoseGate()
         self.vlm_analyzer = VLMAnalyzer(self.settings)
 
         self.session_start_mono = time.monotonic()
@@ -120,7 +157,13 @@ class MonitorSession:
         self.gemini_input_tokens: Optional[int] = None
         self.gemini_output_tokens: Optional[int] = None
         self._gemini_retry_after_mono: float = 0.0
-        self.gemini_status = "IDLE" if self.settings.gemini_enabled else "DISABLED"
+        self.gemini_status = (
+            "DISABLED"
+            if not self.settings.gemini_enabled
+            else "IDLE"
+            if is_real_gemini_key(self.settings.gemini_api_key)
+            else "UNCONFIGURED"
+        )
 
         self._ws_lock = asyncio.Lock()
         self._vlm_task: Optional[asyncio.Task] = None
@@ -140,12 +183,12 @@ class MonitorSession:
         async with self._ws_lock:
             if self._closed:
                 return
-            if self.ws.application_state is WebSocketState.CONNECTING:
-                raise RuntimeError("Cannot send before the WebSocket is accepted")
-            if (
-                self.ws.application_state is WebSocketState.DISCONNECTED
-                or self.ws.client_state is WebSocketState.DISCONNECTED
-            ):
+            if self.ws.application_state is not WebSocketState.CONNECTED:
+                if self.ws.application_state is WebSocketState.CONNECTING:
+                    raise RuntimeError("Cannot send before the WebSocket is accepted")
+                self._closed = True
+                return
+            if self.ws.client_state is not WebSocketState.CONNECTED:
                 self._closed = True
                 return
             try:
@@ -202,7 +245,24 @@ class MonitorSession:
                         "output_tokens": self.gemini_output_tokens,
                         "error": self.gemini_last_error,
                     },
-                    "voice": self.last_client_diagnostics,
+                    "voice": {
+                        key: value
+                        for key, value in self.last_client_diagnostics.items()
+                        if key in {
+                            "browser", "speech_recognition_supported",
+                            "speech_synthesis_supported", "microphone_permission",
+                            "tts_status", "stt_status", "stt_start_delay_ms",
+                        }
+                    },
+                    "camera": {
+                        key: value
+                        for key, value in self.last_client_diagnostics.items()
+                        if key in {
+                            "camera_width", "camera_height", "outgoing_width",
+                            "outgoing_height", "content_width", "content_height",
+                            "preview_framing", "preview_mirrored", "selected_camera_label",
+                        }
+                    },
                 },
             }
         )
@@ -216,6 +276,9 @@ class MonitorSession:
 
         if not self.settings.gemini_enabled:
             self.gemini_status = "DISABLED"
+            return
+        if not is_real_gemini_key(self.settings.gemini_api_key) or self.vlm_analyzer.client is None:
+            self.gemini_status = "UNCONFIGURED"
             return
 
         if not self.pose_gate.buffer:
@@ -295,13 +358,13 @@ class MonitorSession:
             )
             await self.escalation.on_vlm_result(result.scores_ui, result.narrative)
         except asyncio.CancelledError:
-            pass
+            raise
         except Exception as exc:
             self.gemini_status = "ERROR"
             self.gemini_last_duration_ms = int(
                 (time.perf_counter() - started) * 1000
             )
-            self.gemini_last_error = f"{type(exc).__name__}: {exc}"[:400]
+            self.gemini_last_error = type(exc).__name__
             self._gemini_retry_after_mono = time.monotonic() + 5.0
             self.queued_trigger = None
             logger.error(
@@ -312,29 +375,38 @@ class MonitorSession:
             )
         finally:
             self.vlm_in_flight = False
-            await self.send_json(
-                {
-                    "type": "vlm_status",
-                    "in_flight": False,
-                    "model": self.settings.gemini_model,
-                    "status": self.gemini_status,
-                    "error": self.gemini_last_error,
-                    "last_success_at": self.gemini_last_success_at,
-                    "duration_ms": self.gemini_last_duration_ms,
-                }
-            )
-            if self.queued_trigger and not self._closed:
-                next_trigger = self.queued_trigger
-                self.queued_trigger = None
-                await self._maybe_start_vlm(next_trigger, bypass_cooldown=False)
+            current_task = asyncio.current_task()
+            cancelled = current_task is not None and current_task.cancelling() > 0
+            if not cancelled and not self._closed:
+                await self.send_json(
+                    {
+                        "type": "vlm_status",
+                        "in_flight": False,
+                        "model": self.settings.gemini_model,
+                        "status": self.gemini_status,
+                        "error": self.gemini_last_error,
+                        "last_success_at": self.gemini_last_success_at,
+                        "duration_ms": self.gemini_last_duration_ms,
+                    }
+                )
+                if self.queued_trigger:
+                    next_trigger = self.queued_trigger
+                    self.queued_trigger = None
+                    await self._maybe_start_vlm(next_trigger, bypass_cooldown=False)
+            if self._vlm_task is current_task:
+                self._vlm_task = None
 
     async def handle_frame_bytes(self, jpeg_bytes: bytes) -> None:
+        if self._closed:
+            return
         stage1 = await asyncio.to_thread(
             self.pose_gate.process_frame,
             jpeg_bytes,
             self.last_vlm_t_mono,
             self.escalation.is_review_or_escalation,
         )
+        if self._closed:
+            return
         self.last_pose_metrics = stage1.metrics
         frame_index = self.pose_gate.total_frames
         if frame_index == 1 or frame_index % 20 == 0:
@@ -385,20 +457,40 @@ class MonitorSession:
                 "footer_text": self._format_footer(),
             }
         )
-        await self.escalation.on_vlm_result(synthetic_scores, narrative)
+        await self.escalation.on_vlm_result(
+            synthetic_scores,
+            narrative,
+            simulated=True,
+        )
 
     async def handle_reset(self) -> None:
-        if self._vlm_task and not self._vlm_task.done():
-            self._vlm_task.cancel()
+        vlm_task = self._vlm_task
+        if vlm_task is not None and not vlm_task.done():
+            vlm_task.cancel()
+            await asyncio.gather(vlm_task, return_exceptions=True)
+        self._vlm_task = None
         self.vlm_in_flight = False
         self.queued_trigger = None
+
+        capture_task = self._capture_task
+        self._capture_task = None
+        if capture_task is not None and not capture_task.done():
+            capture_task.cancel()
+            await asyncio.gather(capture_task, return_exceptions=True)
+
         self.last_vlm_t_mono = None
         self.session_start_mono = time.monotonic()
         self.total_cost_usd = 0.0
         self.cost_uncertain = False
         self.last_footer_text = "SYSTEM RESET / 0 MS"
         self.last_evidence_needs_review = False
-        self.gemini_status = "IDLE" if self.settings.gemini_enabled else "DISABLED"
+        self.gemini_status = (
+            "DISABLED"
+            if not self.settings.gemini_enabled
+            else "IDLE"
+            if is_real_gemini_key(self.settings.gemini_api_key)
+            else "UNCONFIGURED"
+        )
         self.gemini_last_error = None
         self.gemini_last_duration_ms = None
         self.gemini_input_tokens = None
@@ -406,8 +498,12 @@ class MonitorSession:
         self._gemini_retry_after_mono = 0.0
         self.last_pose_metrics = None
         self.frames_received = 0
+        self.last_client_diagnostics = {}
         self.pose_gate.reset()
         await self.escalation.reset()
+
+        if not self._closed:
+            await self.start_backend_video_if_configured()
 
     def handle_client_diagnostics(self, diagnostics: dict) -> None:
         self.last_client_diagnostics = {
@@ -424,6 +520,9 @@ class MonitorSession:
                 "stt_start_delay_ms",
                 "last_transcript",
                 "last_recognition_error",
+                "camera_width", "camera_height", "outgoing_width",
+                "outgoing_height", "content_width", "content_height",
+                "preview_framing", "preview_mirrored", "selected_camera_label",
             )
         }
         logger.info(
@@ -457,7 +556,7 @@ class MonitorSession:
                     if not ok:
                         await asyncio.sleep(0.25)
                         continue
-                    resized = cv2.resize(frame, (640, 360))
+                    resized = letterbox_bgr_frame(frame, 640, 360)
                     ok_enc, buf = cv2.imencode(
                         ".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 75]
                     )
@@ -483,68 +582,96 @@ class MonitorSession:
                 return_exceptions=True,
             )
         await self.escalation.close()
+        await self.vlm_analyzer.close()
         self.pose_gate.close()
+
+
+def websocket_origin_allowed(origin: Optional[str], scheme: str, netloc: str) -> bool:
+    if not origin:
+        return True
+    try:
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme.lower() == scheme.lower()
+            and parsed.netloc.lower() == netloc.lower()
+            and parsed.path in ("", "/")
+            and not parsed.username
+            and not parsed.password
+        )
+    except ValueError:
+        return False
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     session: Optional[MonitorSession] = None
     try:
+        expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
+        if not websocket_origin_allowed(
+            websocket.headers.get("origin"),
+            expected_scheme,
+            websocket.url.netloc,
+        ):
+            await websocket.close(code=1008, reason="WebSocket origin not allowed.")
+            return
         await websocket.accept()
         session = MonitorSession(websocket)
         await session.start_backend_video_if_configured()
         while not session._closed:
             data = await websocket.receive_json()
+            if not isinstance(data, dict):
+                await session.send_json({
+                    "type": "diagnostic_error",
+                    "area": "protocol",
+                    "error": "WebSocket message must be a JSON object.",
+                })
+                continue
             msg_type = data.get("type")
 
             if msg_type == "frame":
                 session.frames_received += 1
-                b64 = data.get("jpeg_b64", "")
-                if b64:
-                    if "," in b64:
-                        b64 = b64.split(",", 1)[1]
-                    try:
-                        jpeg_bytes = base64.b64decode(b64, validate=True)
-                    except (binascii.Error, ValueError) as exc:
-                        logger.warning(
-                            "Invalid base64 frame: received=%d encoded_chars=%d error=%s",
-                            session.frames_received,
-                            len(b64),
-                            exc,
-                        )
-                        await session.send_json(
-                            {
-                                "type": "diagnostic_error",
-                                "area": "vision",
-                                "error": "Invalid base64 JPEG frame",
-                            }
-                        )
-                        continue
-                    if session.frames_received == 1 or session.frames_received % 20 == 0:
-                        logger.info(
-                            "Frame received: count=%d received_at=%s encoded_chars=%d jpeg_bytes=%d client_ts=%s",
-                            session.frames_received,
-                            datetime.now(timezone.utc).isoformat(),
-                            len(b64),
-                            len(jpeg_bytes),
-                            data.get("client_ts"),
-                        )
-                    try:
-                        await session.handle_frame_bytes(jpeg_bytes)
-                    except Exception as exc:
-                        logger.exception(
-                            "Frame processing failed: received=%d jpeg_bytes=%d error=%s",
-                            session.frames_received,
-                            len(jpeg_bytes),
-                            exc,
-                        )
-                        await session.send_json(
-                            {
-                                "type": "diagnostic_error",
-                                "area": "vision",
-                                "error": str(exc)[:300],
-                            }
-                        )
+                try:
+                    jpeg_bytes = decode_jpeg_base64(data.get("jpeg_b64"))
+                except ValueError as exc:
+                    logger.warning(
+                        "Rejected camera frame: received=%d reason=%s",
+                        session.frames_received,
+                        str(exc),
+                    )
+                    await session.send_json(
+                        {
+                            "type": "diagnostic_error",
+                            "area": "vision",
+                            "error": str(exc)[:200],
+                        }
+                    )
+                    continue
+
+                if session.frames_received == 1 or session.frames_received % 20 == 0:
+                    logger.info(
+                        "Frame received: count=%d received_at=%s encoded_chars=%d jpeg_bytes=%d client_ts=%s",
+                        session.frames_received,
+                        datetime.now(timezone.utc).isoformat(),
+                        (len(jpeg_bytes) * 4 + 2) // 3,
+                        len(jpeg_bytes),
+                        data.get("client_ts"),
+                    )
+                try:
+                    await session.handle_frame_bytes(jpeg_bytes)
+                except Exception as exc:
+                    logger.exception(
+                        "Frame processing failed: received=%d jpeg_bytes=%d error=%s",
+                        session.frames_received,
+                        len(jpeg_bytes),
+                        exc,
+                    )
+                    await session.send_json(
+                        {
+                            "type": "diagnostic_error",
+                            "area": "vision",
+                            "error": str(exc)[:300],
+                        }
+                    )
 
             elif msg_type == "client_diagnostics":
                 session.handle_client_diagnostics(data)
