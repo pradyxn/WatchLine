@@ -37,3 +37,23 @@ export function drawContainedFrame(context, source, targetCanvas) {
     content_height: rect.height,
   };
 }
+
+export function cameraErrorMessage(error) {
+  const name = error?.name || "UnknownError";
+  const messages = {
+    NotAllowedError: "Camera permission was denied. Allow camera access for this local site in your browser settings, then try START again.",
+    NotFoundError: "No camera was found. Connect a camera and refresh the device list.",
+    NotReadableError: "The camera is busy or unavailable. Close other apps using it, then try again.",
+    OverconstrainedError: "The selected camera cannot provide the requested video mode. Choose another camera.",
+    SecurityError: "Camera access is blocked. Open WatchLine from http://localhost or another secure context.",
+    AbortError: "Camera startup was interrupted. Check the connection and try again.",
+  };
+  return messages[name] || `Camera startup failed (${name}). Check browser permissions and whether another app is using the camera.`;
+}
+
+export function cameraPreviewState(showFullFrame, mirrored) {
+  return {
+    framingClass: showFullFrame ? "is-full-frame" : "is-cropped",
+    mirrorClass: mirrored ? "is-mirrored" : "is-unmirrored",
+  };
+}
