@@ -26,7 +26,7 @@ Edit `.env` only when you intentionally want to enable optional integrations. Ge
 ## Run locally
 
 ```powershell
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --ws-max-size 6000000
 ```
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The server binds to loopback by default and does not expose the dashboard to the LAN.
