@@ -1,5 +1,7 @@
 import asyncio
 import unittest
+from unittest.mock import AsyncMock
+from unittest.mock import patch
 
 from backend.config import Settings
 from backend.escalation import (
@@ -83,6 +85,159 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(all(task.cancelled() for task in tasks))
         self.assertEqual(events, [])
+
+    async def test_simulation_dispatch_is_suppressed_even_with_configured_providers(self):
+        manager, events = self.create_manager()
+        manager.settings.alert_webhook_url = "https://example.invalid/webhook"
+        manager.settings.twilio_account_sid = "AC_TEST_ONLY"
+        manager.settings.twilio_auth_token = "TEST_TOKEN_ONLY"
+        manager.settings.twilio_from_number = "+10000000000"
+        manager.settings.twilio_to_number = "+10000000001"
+        manager.simulation_mode = True
+        manager.latest_scores = {"POSSIBLE FALL · REVIEW": 90.0}
+        manager.latest_narrative = "SIMULATED FALL"
+
+        with patch("backend.escalation.httpx.AsyncClient") as client:
+            await manager._enter_dispatched()
+            await manager._dispatch_task
+            client.assert_not_called()
+
+        self.assertEqual(manager.last_dispatch_status, "SIMULATION_SUPPRESSED")
+        self.assertEqual(events[-1].dispatch_status, "SIMULATION_SUPPRESSED")
+        await manager.close()
+
+    async def test_unconfigured_dispatch_is_not_reported_as_delivered(self):
+        manager, events = self.create_manager()
+        await manager._dispatch_emergency_alerts()
+        self.assertEqual(manager.last_dispatch_status, "NOT_CONFIGURED")
+        self.assertEqual(events[-1].dispatch_status, "NOT_CONFIGURED")
+        await manager.close()
+
+    async def test_countdown_expiry_dispatches_without_cancelling_its_own_task(self):
+        manager, events = self.create_manager()
+        manager.simulation_mode = True
+        await manager.on_vlm_result(
+            {"POSSIBLE FALL · REVIEW": 80.0},
+            "SIMULATED FALL",
+            now_mono=1.0,
+        )
+        self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
+
+        with patch("backend.escalation.asyncio.sleep", new=AsyncMock(return_value=None)):
+            await manager.on_voice_timeout()
+            countdown_task = manager._escalation_task
+            await countdown_task
+
+        self.assertEqual(manager.state, STATE_DISPATCHED)
+        await manager._dispatch_task
+        self.assertEqual(manager.last_dispatch_status, "SIMULATION_SUPPRESSED")
+        self.assertTrue(any(event.state == STATE_DISPATCHED for event in events))
+        await manager.close()
+
+    async def test_provider_failure_is_not_reported_as_accepted(self):
+        manager, events = self.create_manager()
+        manager.settings.alert_webhook_url = "https://example.invalid/webhook"
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json):
+                raise RuntimeError("mocked provider failure")
+
+        with patch("backend.escalation.httpx.AsyncClient", Client):
+            await manager._dispatch_emergency_alerts()
+
+        self.assertEqual(manager.last_dispatch_status, "FAILED")
+        self.assertEqual(events[-1].dispatch_status, "FAILED")
+        await manager.close()
+
+    async def test_twilio_submission_uses_expected_message_payload(self):
+        manager, events = self.create_manager()
+        manager.settings.twilio_account_sid = "AC_TEST_ONLY"
+        manager.settings.twilio_auth_token = "TEST_TOKEN_ONLY"
+        manager.settings.twilio_from_number = "+10000000000"
+        manager.settings.twilio_to_number = "+10000000001"
+        manager.latest_scores = {"POSSIBLE FALL · REVIEW": 91.0}
+        manager.latest_narrative = "POSSIBLE FALL ON FLOOR"
+
+        class Response:
+            def raise_for_status(self):
+                return None
+
+        captured = []
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, auth=None, data=None, json=None):
+                captured.append((url, auth, data, json))
+                return Response()
+
+        with patch("backend.escalation.httpx.AsyncClient", Client):
+            await manager._dispatch_emergency_alerts()
+
+        self.assertEqual(len(captured), 1)
+        self.assertTrue(captured[0][0].endswith("/Accounts/AC_TEST_ONLY/Messages.json"))
+        self.assertEqual(captured[0][1], ("AC_TEST_ONLY", "TEST_TOKEN_ONLY"))
+        self.assertEqual(captured[0][2]["From"], "+10000000000")
+        self.assertEqual(captured[0][2]["To"], "+10000000001")
+        self.assertIn("91.0%", captured[0][2]["Body"])
+        self.assertEqual(manager.last_dispatch_status, "ACCEPTED_BY_PROVIDER")
+        self.assertEqual(events[-1].dispatch_status, "ACCEPTED_BY_PROVIDER")
+        await manager.close()
+
+    async def test_countdown_transition_does_not_cancel_its_own_task(self):
+        manager, _events = self.create_manager()
+        current = asyncio.current_task()
+        manager._escalation_task = current
+        await manager._cancel_timers()
+        self.assertEqual(current.cancelling(), 0)
+        await manager.close()
+
+    async def test_webhook_success_is_reported_only_after_provider_accepts(self):
+        manager, events = self.create_manager()
+        manager.settings.alert_webhook_url = "https://example.invalid/webhook"
+        manager.latest_scores = {"POSSIBLE FALL · REVIEW": 88.0}
+        manager.latest_narrative = "TEST PAYLOAD"
+
+        class Response:
+            def raise_for_status(self):
+                return None
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                self.post_calls = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json):
+                self.post_calls.append((url, json))
+                return Response()
+
+        with patch("backend.escalation.httpx.AsyncClient", Client):
+            await manager._dispatch_emergency_alerts()
+
+        self.assertEqual(manager.last_dispatch_status, "ACCEPTED_BY_PROVIDER")
+        self.assertEqual(events[-1].dispatch_status, "ACCEPTED_BY_PROVIDER")
+        await manager.close()
 
     async def test_timeout_dispatch_and_recovery_transitions(self):
         manager, _events = self.create_manager()
