@@ -582,6 +582,7 @@ class MonitorSession:
                 return_exceptions=True,
             )
         await self.escalation.close()
+        await self.vlm_analyzer.close()
         self.pose_gate.close()
 
 
