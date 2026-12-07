@@ -186,6 +186,7 @@ class VLMAnalyzer:
     async def close(self) -> None:
         if self.client is not None:
             await self.client.aio.aclose()
+            self.client.close()
             self.client = None
 
     async def analyze_buffer(
