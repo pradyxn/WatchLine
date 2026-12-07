@@ -19,8 +19,33 @@ class Settings(BaseSettings):
     gemini_enabled: bool = True
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
-    gemini_input_cost_per_1m: float = 0.15
-    gemini_output_cost_per_1m: float = 0.60
+    gemini_input_cost_per_1m: float = 0.75
+    gemini_output_cost_per_1m: float = 3.75
+
+    @property
+    def gemini_key_configured(self) -> bool:
+        """Return false for blank/example keys without inspecting or logging their value."""
+        key = (self.gemini_api_key or "").strip()
+        if not key:
+            return False
+        normalized = key.casefold()
+        placeholders = {
+            "your_gemini_api_key_here",
+            "your_api_key",
+            "replace_me",
+            "changeme",
+            "placeholder",
+            "none",
+            "null",
+        }
+        return normalized not in placeholders and not any(
+            marker in normalized
+            for marker in ("your_gemini_api_key", "paste_your_key", "replace_with")
+        )
+
+    @property
+    def gemini_ready(self) -> bool:
+        return bool(self.gemini_enabled and self.gemini_key_configured)
 
     # MediaPipe PoseLandmarker model
     models_dir: Path = Path("models")
