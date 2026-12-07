@@ -464,10 +464,20 @@ class MonitorSession:
         )
 
     async def handle_reset(self) -> None:
-        if self._vlm_task and not self._vlm_task.done():
-            self._vlm_task.cancel()
+        vlm_task = self._vlm_task
+        if vlm_task is not None and not vlm_task.done():
+            vlm_task.cancel()
+            await asyncio.gather(vlm_task, return_exceptions=True)
+        self._vlm_task = None
         self.vlm_in_flight = False
         self.queued_trigger = None
+
+        capture_task = self._capture_task
+        self._capture_task = None
+        if capture_task is not None and not capture_task.done():
+            capture_task.cancel()
+            await asyncio.gather(capture_task, return_exceptions=True)
+
         self.last_vlm_t_mono = None
         self.session_start_mono = time.monotonic()
         self.total_cost_usd = 0.0
@@ -488,13 +498,12 @@ class MonitorSession:
         self._gemini_retry_after_mono = 0.0
         self.last_pose_metrics = None
         self.frames_received = 0
-        vlm_task = self._vlm_task
-        if vlm_task is not None and not vlm_task.done():
-            vlm_task.cancel()
-            await asyncio.gather(vlm_task, return_exceptions=True)
-        self._vlm_task = None
+        self.last_client_diagnostics = {}
         self.pose_gate.reset()
         await self.escalation.reset()
+
+        if not self._closed:
+            await self.start_backend_video_if_configured()
 
     def handle_client_diagnostics(self, diagnostics: dict) -> None:
         self.last_client_diagnostics = {
