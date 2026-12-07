@@ -121,6 +121,7 @@
   let escalationState = "MONITORING";
   let alertActive = false;
   let simulationMode = false;
+  let confidenceSource = "unavailable";
   let reconnectTimerId = null;
   let selectedCameraDeviceId = "";
   let activeCameraTrack = null;
@@ -158,31 +159,43 @@
     renderBars(currentScores);
   }
 
-  function renderBars(scores) {
-    currentScores = { ...currentScores, ...scores };
+  function renderBars(scores = null) {
+    if (scores && typeof scores === "object") {
+      currentScores = { ...currentScores, ...scores };
+    }
+    const scoresAvailable = confidenceSource !== "unavailable";
     const possibleFallScore = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
-    const fallAlertOverride = escalationState !== "MONITORING" || possibleFallScore >= 45.0;
+    const fallAlertOverride =
+      scoresAvailable &&
+      (escalationState !== "MONITORING" || possibleFallScore >= 45.0);
 
     const ranked = [...CLASS_LABELS].sort(
       (a, b) => Number(currentScores[b] || 0) - Number(currentScores[a] || 0)
     );
 
+    barsContainerEl.classList.toggle("scores-unavailable", !scoresAvailable);
     ranked.forEach((label, rankIndex) => {
       const val = Math.max(0, Math.min(100, Number(currentScores[label] || 0)));
       const entry = barRows.get(label);
       if (!entry) return;
 
       const { row, fill, text } = entry;
-      const y = rankIndex * ROW_STRIDE_PX;
-      row.style.transform = `translateY(${y}px)`;
-      fill.style.width = `${val.toFixed(1)}%`;
-      fill.setAttribute("aria-valuenow", val.toFixed(1));
-      text.textContent = `${val.toFixed(1)}% ${label}`;
+      row.style.transform = `translateY(${rankIndex * ROW_STRIDE_PX}px)`;
+      fill.style.width = scoresAvailable ? `${val.toFixed(1)}%` : "0%";
+      if (scoresAvailable) {
+        fill.setAttribute("aria-valuenow", val.toFixed(1));
+        fill.setAttribute("aria-valuetext", `${val.toFixed(1)} percent`);
+        text.textContent = `${val.toFixed(1)}% ${label}`;
+      } else {
+        fill.removeAttribute("aria-valuenow");
+        fill.setAttribute("aria-valuetext", "Activity score unavailable until Gemini returns a valid analysis");
+        text.textContent = `—% ${label}`;
+      }
 
       row.classList.remove("is-alert", "is-top");
       if (label === "POSSIBLE FALL · REVIEW" && fallAlertOverride) {
         row.classList.add("is-alert");
-      } else if (rankIndex === 0 && !fallAlertOverride) {
+      } else if (scoresAvailable && rankIndex === 0 && !fallAlertOverride) {
         row.classList.add("is-top");
       }
     });
@@ -557,6 +570,9 @@
       if (msg.type === "runtime_status") {
         const status = msg.gemini_status || "UNKNOWN";
         if (status === "UNCONFIGURED" || status === "DISABLED") {
+          confidenceSource = "unavailable";
+          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+          renderBars();
           narrativeTextEl.textContent =
             `LOCAL POSE MONITORING ACTIVE. GEMINI ${status}. ACTIVITY CATEGORIES NEED A VALID GEMINI API KEY.`;
           narrativeTextEl.classList.remove("is-muted");
@@ -610,17 +626,24 @@
         hasNarrative = true;
         if (msg.is_simulated || msg.classification_source === "SIMULATED") {
           simulationMode = true;
+          confidenceSource = "simulation";
           narrativeTextEl.textContent = `SIMULATED EVENT · ${msg.narrative || "FALL TEST"} · NO REAL ALERTS WILL BE SENT`;
           setCameraStatus("SIMULATION MODE ACTIVE · RESET BEFORE LIVE MONITORING. NO WEBHOOK OR SMS WILL BE SENT.", "error");
+          if (msg.scores) renderBars(msg.scores);
         } else if (msg.classification_source === "LOCAL_POSE_ONLY") {
-          narrativeTextEl.textContent = `${msg.narrative || "LOCAL POSE ONLY"} · GEMINI REQUIRED FOR ACTIVITY CLASSIFICATION`;
+          confidenceSource = "unavailable";
+          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
+          renderBars();
+          narrativeTextEl.textContent =
+            `${msg.narrative || "LOCAL POSE ONLY"} · ACTIVITY PERCENTAGES UNAVAILABLE. SET GEMINI_API_KEY IN THE SERVER ENVIRONMENT.`;
         } else {
+          confidenceSource = msg.scores ? "gemini" : "unavailable";
           narrativeTextEl.textContent = msg.narrative || "NO SUMMARY AVAILABLE.";
+          if (msg.scores) renderBars(msg.scores);
         }
         narrativeTextEl.classList.remove("is-muted");
         metricCostEl.textContent = formatCost(msg.cost_usd, msg.cost_uncertain);
         if (msg.footer_text) footerTextEl.textContent = msg.footer_text;
-        if (msg.scores) renderBars(msg.scores);
       } else if (msg.type === "diagnostic_error") {
         const area = String(msg.area || "SYSTEM").toUpperCase();
         narrativeTextEl.textContent = `${area} ERROR: ${msg.error}`;
@@ -924,6 +947,7 @@
     stopAllVoice();
     simulationMode = false;
     hasNarrative = false;
+    confidenceSource = "unavailable";
     escalationState = "MONITORING";
     alertActive = false;
     narrativeTextEl.textContent = running ? "LOCAL CAMERA CONNECTED. WAITING FOR ACTIVITY ANALYSIS..." : "AWAITING CAMERA STREAM...";
