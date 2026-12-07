@@ -1,9 +1,18 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
 from backend.pose_gate import BufferedFrame, PoseMetrics
-from backend.vlm_analyzer import sample_temporal_frames
+from backend.config import Settings
+from backend.vlm_analyzer import (
+    ClassScores,
+    VLMAnalysisResult,
+    VLMAnalyzer,
+    estimate_usage_cost,
+    sample_temporal_frames,
+)
 
 
 def make_buffer(frame_count):
@@ -28,6 +37,85 @@ def make_buffer(frame_count):
         )
         for index in range(frame_count)
     ]
+
+
+class GeminiCostEstimateTests(unittest.TestCase):
+    def test_estimate_includes_thinking_tokens_at_output_rate(self):
+        settings = Settings(
+            gemini_input_cost_per_1m=0.75,
+            gemini_output_cost_per_1m=3.75,
+        )
+        cost, uncertain = estimate_usage_cost(1000, 500, 250, settings)
+        self.assertAlmostEqual(cost, 0.0035625)
+        self.assertFalse(uncertain)
+
+    def test_missing_thinking_usage_marks_estimate_uncertain(self):
+        settings = Settings(
+            gemini_input_cost_per_1m=0.75,
+            gemini_output_cost_per_1m=3.75,
+        )
+        cost, uncertain = estimate_usage_cost(1000, 500, None, settings)
+        self.assertAlmostEqual(cost, 0.002625)
+        self.assertTrue(uncertain)
+
+    def test_missing_token_metadata_does_not_claim_zero_cost(self):
+        settings = Settings()
+        cost, uncertain = estimate_usage_cost(None, None, None, settings)
+        self.assertEqual(cost, 0.0)
+        self.assertTrue(uncertain)
+
+
+class GeminiRequestCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_generate_content_uses_pydantic_structured_output_without_live_request(self):
+        settings = Settings(
+            gemini_enabled=True,
+            gemini_api_key="test-only-not-a-real-api-key",
+            gemini_model="gemini-3.8-flash",
+        )
+        analyzer = VLMAnalyzer(settings)
+        parsed = VLMAnalysisResult(
+            narrative_summary="TEST PERSON STANDING",
+            lowering_speed_category="NONE",
+            lowering_duration_sec=0.0,
+            body_support_context="UNKNOWN",
+            scores=ClassScores(
+                sitting=0.0,
+                standing=100.0,
+                walking=0.0,
+                using_an_object=0.0,
+                lying_resting=0.0,
+                possible_fall_review=0.0,
+                unclear_other=0.0,
+                no_person_visible=0.0,
+            ),
+            evidence_needs_review=False,
+        )
+        response = SimpleNamespace(
+            parsed=parsed,
+            text="",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=100,
+                candidates_token_count=50,
+                thoughts_token_count=20,
+            ),
+        )
+        frames = make_buffer(8)
+
+        with patch.object(analyzer.client.models, "generate_content", return_value=response) as generate:
+            result = await analyzer.analyze_buffer(frames, "TEST TRIGGER")
+
+        self.assertEqual(result.narrative, "TEST PERSON STANDING")
+        self.assertEqual(result.scores_ui["STANDING"], 100.0)
+        self.assertEqual(result.input_tokens, 100)
+        self.assertEqual(result.output_tokens, 50)
+        self.assertEqual(result.thinking_tokens, 20)
+        self.assertAlmostEqual(result.call_cost_usd, 0.0003375)
+        self.assertFalse(result.cost_uncertain)
+        self.assertEqual(generate.call_args.kwargs["model"], "gemini-3.8-flash")
+        self.assertEqual(len(generate.call_args.kwargs["contents"]), 9)
+        config = generate.call_args.kwargs["config"]
+        self.assertEqual(config.response_mime_type, "application/json")
+        self.assertIsNotNone(config.response_schema)
 
 
 class TemporalSamplerTests(unittest.TestCase):
