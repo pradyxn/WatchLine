@@ -56,6 +56,31 @@ class MonitorSessionWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session._closed)
         await session.close()
 
+    async def test_concurrent_sessions_have_independent_state(self):
+        first_ws = FakeWebSocket(WebSocketState.CONNECTED, WebSocketState.CONNECTED)
+        second_ws = FakeWebSocket(WebSocketState.CONNECTED, WebSocketState.CONNECTED)
+        first = MonitorSession(first_ws)
+        second = MonitorSession(second_ws)
+
+        self.assertIsNot(first.pose_gate, second.pose_gate)
+        self.assertIsNot(first.escalation, second.escalation)
+        self.assertIsNot(first.vlm_analyzer, second.vlm_analyzer)
+        first.pose_gate.total_frames = 17
+        first.escalation.simulation_mode = True
+        self.assertEqual(second.pose_gate.total_frames, 0)
+        self.assertFalse(second.escalation.simulation_mode)
+
+        await first.close()
+        await second.close()
+
+    async def test_oversized_frame_is_rejected_before_decode(self):
+        websocket = FakeWebSocket(WebSocketState.CONNECTED, WebSocketState.CONNECTED)
+        session = MonitorSession(websocket)
+        with self.assertRaisesRegex(ValueError, "3 MiB limit"):
+            await session.handle_frame_bytes(b"x" * (3 * 1024 * 1024 + 1))
+        self.assertEqual(session.pose_gate.total_frames, 0)
+        await session.close()
+
     async def test_disabled_gemini_does_not_schedule_analysis(self):
         websocket = FakeWebSocket(
             WebSocketState.CONNECTED,
