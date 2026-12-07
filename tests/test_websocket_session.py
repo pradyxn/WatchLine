@@ -119,6 +119,28 @@ class MonitorSessionWebSocketTests(unittest.IsolatedAsyncioTestCase):
         await first.close()
         await second.close()
 
+    async def test_unconfigured_gemini_does_not_schedule_analysis(self):
+        websocket = FakeWebSocket(
+            WebSocketState.CONNECTED,
+            WebSocketState.CONNECTED,
+        )
+        settings = Settings(
+            _env_file=None,
+            gemini_enabled=True,
+            gemini_api_key="",
+        )
+        with patch("backend.main.get_settings", return_value=settings):
+            session = MonitorSession(websocket)
+        session.vlm_analyzer.analyze_buffer = AsyncMock()
+
+        await session._maybe_start_vlm("TEST")
+
+        self.assertEqual(session.gemini_status, "UNCONFIGURED")
+        self.assertFalse(session.vlm_in_flight)
+        self.assertIsNone(session._vlm_task)
+        session.vlm_analyzer.analyze_buffer.assert_not_awaited()
+        await session.close()
+
     async def test_disabled_gemini_does_not_schedule_analysis(self):
         websocket = FakeWebSocket(
             WebSocketState.CONNECTED,
