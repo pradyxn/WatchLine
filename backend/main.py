@@ -295,6 +295,7 @@ class MonitorSession:
                         "status": self.gemini_status,
                         "model": self.vlm_analyzer.last_model if self.vlm_analyzer.last_model != "NONE" else "AUTO",
                 "provider": self.vlm_analyzer.last_provider,
+                        "available_providers": self.vlm_analyzer.available_providers,
                         "last_success_at": self.gemini_last_success_at,
                         "duration_ms": self.gemini_last_duration_ms,
                         "input_tokens": self.gemini_input_tokens,
@@ -440,7 +441,7 @@ class MonitorSession:
                 retry_delay = 60.0
                 self.gemini_status = "PROVIDERS_RATE_LIMITED"
                 self.gemini_last_error = (
-                    "RATE_LIMITED_429 · GEMINI QUOTA REACHED; RETRYING IN 60 SECONDS"
+                    "ALL_CONFIGURED_FREE_PROVIDERS_RATE_LIMITED; RETRYING AFTER PROVIDER COOLDOWNS"
                 )
             else:
                 retry_delay = 15.0
