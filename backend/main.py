@@ -689,17 +689,63 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
             elif msg_type == "voice_result":
                 transcript = data.get("transcript", "")
+                if not isinstance(transcript, str):
+                    transcript = ""
                 is_final = bool(data.get("is_final", True))
-                await session.escalation.on_voice_result(transcript, is_final=is_final)
+                voice_result = await session.escalation.on_voice_result(
+                    transcript,
+                    is_final=is_final,
+                )
+                await session.send_json(
+                    {
+                        "type": "action_ack",
+                        "action": "voice_result",
+                        "request_id": data.get("request_id"),
+                        "ok": True,
+                        "result": voice_result,
+                        "state": session.escalation.state,
+                        "simulated": session.escalation.simulation_mode,
+                    }
+                )
 
             elif msg_type == "voice_timeout":
                 await session.escalation.on_voice_timeout()
+                await session.send_json(
+                    {
+                        "type": "action_ack",
+                        "action": "voice_timeout",
+                        "request_id": data.get("request_id"),
+                        "ok": True,
+                        "state": session.escalation.state,
+                        "simulated": session.escalation.simulation_mode,
+                    }
+                )
 
             elif msg_type == "simulate_fall":
                 await session.handle_simulate_fall()
+                await session.send_json(
+                    {
+                        "type": "action_ack",
+                        "action": "simulate_fall",
+                        "request_id": data.get("request_id"),
+                        "ok": True,
+                        "state": session.escalation.state,
+                        "simulated": True,
+                    }
+                )
 
             elif msg_type == "reset":
                 await session.handle_reset()
+                await session.send_json(
+                    {
+                        "type": "action_ack",
+                        "action": "reset",
+                        "request_id": data.get("request_id"),
+                        "ok": True,
+                        "state": session.escalation.state,
+                        "simulated": False,
+                    }
+                )
 
     except WebSocketDisconnect:
         logger.info("WebSocket client disconnected")
