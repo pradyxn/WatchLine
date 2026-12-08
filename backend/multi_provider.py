@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 # Providers are tried in this order. No paid provider is included.
 GROQ_MODEL = "qwen/qwen3.8-27b"
-CLOUDFLARE_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"
+CLOUDFLARE_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 GROQ_MAX_IMAGES = 3
 _PROVIDER_COOLDOWNS: Dict[str, float] = {}
 
