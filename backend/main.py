@@ -25,7 +25,8 @@ from backend.pose_gate import (
     PoseGate,
     ensure_pose_model,
 )
-from backend.vlm_analyzer import UI_CLASS_LABELS, VLMAnalyzer
+from backend.vlm_analyzer import UI_CLASS_LABELS
+from backend.multi_provider import MultiProviderVLMAnalyzer
 from backend.frame_utils import decode_jpeg_base64, letterbox_bgr_frame
 
 logging.basicConfig(
@@ -137,7 +138,7 @@ class MonitorSession:
         except Exception as exc:
             logger.error("Session MediaPipe initialization failed (%s)", type(exc).__name__)
             self.pose_gate = PoseGate()
-        self.vlm_analyzer = VLMAnalyzer(self.settings)
+        self.vlm_analyzer = MultiProviderVLMAnalyzer(self.settings)
 
         self.session_start_mono = time.monotonic()
         self.total_cost_usd: float = 0.0
@@ -159,11 +160,8 @@ class MonitorSession:
         self.gemini_output_tokens: Optional[int] = None
         self._gemini_retry_after_mono: float = 0.0
         self.gemini_status = (
-            "DISABLED"
-            if not self.settings.gemini_enabled
-            else "IDLE"
-            if is_real_gemini_key(self.settings.gemini_api_key)
-            else "UNCONFIGURED"
+            "IDLE" if self.vlm_analyzer.available_providers
+            else "NO_FREE_PROVIDER_CONFIGURED"
         )
 
         self._ws_lock = asyncio.Lock()
@@ -239,7 +237,8 @@ class MonitorSession:
                     },
                     "gemini": {
                         "status": self.gemini_status,
-                        "model": self.settings.gemini_model,
+                        "model": self.vlm_analyzer.last_model if self.vlm_analyzer.last_model != "NONE" else "AUTO",
+                "provider": self.vlm_analyzer.last_provider,
                         "last_success_at": self.gemini_last_success_at,
                         "duration_ms": self.gemini_last_duration_ms,
                         "input_tokens": self.gemini_input_tokens,
@@ -275,11 +274,8 @@ class MonitorSession:
         if self._closed:
             return
 
-        if not self.settings.gemini_enabled:
-            self.gemini_status = "DISABLED"
-            return
-        if not is_real_gemini_key(self.settings.gemini_api_key) or self.vlm_analyzer.client is None:
-            self.gemini_status = "UNCONFIGURED"
+        if not self.vlm_analyzer.available_providers:
+            self.gemini_status = "NO_FREE_PROVIDER_CONFIGURED"
             return
 
         if not self.pose_gate.buffer:
@@ -323,8 +319,8 @@ class MonitorSession:
         try:
             snapshot = self.pose_gate.get_buffer_snapshot()
             logger.info(
-                "Gemini request started: model=%s trigger=%s buffered_frames=%d",
-                self.settings.gemini_model,
+                "Vision analysis started: providers=%s trigger=%s buffered_frames=%d",
+                self.vlm_analyzer.available_providers,
                 trigger_label,
                 len(snapshot),
             )
@@ -340,8 +336,9 @@ class MonitorSession:
             self.gemini_output_tokens = result.output_tokens
             self.gemini_last_error = None
             logger.info(
-                "Gemini request completed: model=%s duration_ms=%d input_tokens=%s output_tokens=%s scores=%s",
-                self.settings.gemini_model,
+                "Vision request completed: provider=%s model=%s duration_ms=%d input_tokens=%s output_tokens=%s scores=%s",
+                self.vlm_analyzer.last_provider,
+                self.vlm_analyzer.last_model,
                 result.request_duration_ms,
                 result.input_tokens,
                 result.output_tokens,
@@ -353,7 +350,9 @@ class MonitorSession:
                     "type": "vlm_result",
                     "narrative": result.narrative,
                     "scores": result.scores_ui,
-                    "classification_source": "GEMINI",
+                    "classification_source": self.vlm_analyzer.last_provider,
+                    "provider": self.vlm_analyzer.last_provider,
+                    "model": self.vlm_analyzer.last_model,
                     "is_simulated": False,
                     "evidence_needs_review": result.evidence_needs_review,
                     "cost_usd": round(self.total_cost_usd, 6),
@@ -381,22 +380,20 @@ class MonitorSession:
 
             if status_code == 429:
                 retry_delay = 60.0
-                self.gemini_status = "RATE_LIMITED"
+                self.gemini_status = "PROVIDERS_RATE_LIMITED"
                 self.gemini_last_error = (
                     "RATE_LIMITED_429 · GEMINI QUOTA REACHED; RETRYING IN 60 SECONDS"
                 )
             else:
                 retry_delay = 15.0
-                self.gemini_status = "ERROR"
-                self.gemini_last_error = (
-                    f"API_ERROR_{status_code}" if status_code else type(exc).__name__
-                )
+                self.gemini_status = "PROVIDERS_FAILED"
+                self.gemini_last_error = str(exc)[:180] or (f"API_ERROR_{status_code}" if status_code else type(exc).__name__)
 
             self._gemini_retry_after_mono = time.monotonic() + retry_delay
             self.queued_trigger = None
             logger.error(
-                "Gemini request failed: model=%s duration_ms=%d http_status=%s retry_after_sec=%d error=%s",
-                self.settings.gemini_model,
+                "Vision provider chain failed: providers=%s duration_ms=%d http_status=%s retry_after_sec=%d error=%s",
+                self.vlm_analyzer.available_providers,
                 self.gemini_last_duration_ms,
                 status_code,
                 int(retry_delay),
