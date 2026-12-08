@@ -119,7 +119,7 @@ import {
       `Visible core landmarks: ${val(vision.visible_core_landmarks)}`,
       `Frame: ${val(vision.frame_width)} x ${val(vision.frame_height)}; Stage 1: ${val(vision.stage1_ms)}`,
       "",
-      "GEMINI",
+      "AI PROVIDERS",
       `Status / model: ${val(gemini.status)} / ${val(gemini.model)}`,
       `Last success: ${val(gemini.last_success_at)}`,
       `Duration / tokens in-out: ${val(gemini.duration_ms)} ms / ${val(gemini.input_tokens)}-${val(gemini.output_tokens)}`,
@@ -166,7 +166,7 @@ import {
       row.setAttribute("aria-label", label);
       row.setAttribute("aria-valuemin", "0");
       row.setAttribute("aria-valuemax", "100");
-      row.setAttribute("aria-valuetext", "Activity score unavailable until a valid analysis is returned");
+      row.setAttribute("aria-valuetext", "Activity score unavailable until a valid vision analysis is returned");
       row.style.transform = `translateY(${index * ROW_STRIDE_PX}px)`;
 
       const fill = document.createElement("div");
@@ -212,7 +212,7 @@ import {
       "aria-label",
       hasScoreResult
         ? `Activity confidence percentages from ${scoreSource} analysis`
-        : "Activity percentages unavailable until a valid Gemini analysis is received"
+        : "Activity percentages unavailable until a valid vision analysis is received"
     );
 
     ranked.forEach((label, rankIndex) => {
@@ -721,15 +721,13 @@ import {
             running &&
             !hasNarrative &&
             !alertActive &&
-            ["DISABLED", "UNCONFIGURED"].includes(serverDiagnostics.gemini?.status)
+            ["DISABLED", "UNCONFIGURED", "NO_FREE_PROVIDER_CONFIGURED"].includes(serverDiagnostics.gemini?.status)
           ) {
             hasScoreResult = false;
             scoreSource = "unavailable";
             renderBars();
             narrativeTextEl.textContent =
-              serverDiagnostics.gemini?.status === "DISABLED"
-                ? "LOCAL VISION ACTIVE. GEMINI IS DISABLED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE."
-                : "LOCAL VISION ACTIVE. GEMINI API KEY IS NOT CONFIGURED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE.";
+              "LOCAL VISION ACTIVE. NO FREE VISION PROVIDER IS CONFIGURED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE.";
             narrativeTextEl.classList.remove("is-muted");
           }
           renderDiagnostics();
@@ -751,7 +749,7 @@ import {
           narrativeTextEl.textContent = "REVIEWING FOOTAGE...";
           narrativeTextEl.classList.add("is-muted");
         } else if (!msg.in_flight && msg.error) {
-          narrativeTextEl.textContent = `GEMINI ERROR: ${msg.error}`;
+          narrativeTextEl.textContent = `AI PROVIDER ERROR: ${msg.error}`;
           narrativeTextEl.classList.remove("is-muted");
         } else if (!msg.in_flight && !hasNarrative && running) {
           narrativeTextEl.textContent = "ANALYSIS IDLE. WAITING FOR A VALID REVIEW.";
@@ -774,7 +772,7 @@ import {
           footerTextEl.textContent = msg.footer_text;
         }
         if (msg.scores) {
-          renderBars(msg.scores, isSimulation ? "simulation" : "gemini");
+          renderBars(msg.scores, isSimulation ? "simulation" : String(msg.provider || "AI").toLowerCase());
         } else if (msg.classification_source === "LOCAL_POSE_ONLY") {
           hasScoreResult = false;
           scoreSource = "unavailable";
