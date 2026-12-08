@@ -48,6 +48,14 @@
 
       <div id="modeStatus" class="mode-status" role="status" aria-live="polite">LOCAL · IDLE</div>
       <div id="voiceCaption" class="voice-caption" aria-live="polite" hidden></div>
+      <section id="voiceResponseControls" class="voice-response-panel" aria-label="Fall response controls" hidden>
+        <p id="voiceResponseStatus" class="voice-response-status" role="status" aria-live="polite">VOICE RESPONSE REQUIRED</p>
+        <div class="voice-response-actions">
+          <button id="btnVoiceOkay" type="button" class="pill-btn">I'M OKAY</button>
+          <button id="btnVoiceHelp" type="button" class="pill-btn">I NEED HELP</button>
+          <button id="btnVoiceDispatch" type="button" class="pill-btn is-danger">CALL EMERGENCY SERVICES</button>
+        </div>
+      </section>
       <details class="diagnostics-panel">
         <summary>DIAGNOSTICS</summary>
         <pre id="diagnosticsOutput">Waiting for runtime diagnostics...</pre>
