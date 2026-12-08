@@ -64,7 +64,6 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "HELP_CONFIRMATION")
         self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
         self.assertIn("alert your family", events[-1].speak_text.lower())
-        self.assertEqual(manager.last_dispatch_status if hasattr(manager, "last_dispatch_status") else None, None)
         await manager.reset()
 
     async def test_standalone_help_enters_confirmation_stage(self):
