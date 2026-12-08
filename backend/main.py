@@ -352,10 +352,10 @@ class MonitorSession:
                 self.queued_trigger = trigger_label
             return
 
-        # Gemini free-tier quotas are shared across sessions. Keep a conservative
-        # per-session ceiling and do not let safety-triggered calls bypass it.
+        # Keep image-analysis traffic conservative for free-tier token and daily quotas.
+        # Safety-triggered requests use the same budget; local MediaPipe remains active.
         if self.last_vlm_t_mono is not None:
-            if (now_mono - self.last_vlm_t_mono) < 15.0:
+            if (now_mono - self.last_vlm_t_mono) < 60.0:
                 return
 
         self.vlm_in_flight = True
