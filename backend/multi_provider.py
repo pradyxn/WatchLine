@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import base64
 import logging
 import time
-from datetime import datetime, timezone
+from dataclasses import replace
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -12,7 +12,6 @@ import httpx
 from backend.config import Settings, is_real_gemini_key
 from backend.pose_gate import BufferedFrame
 from backend.vlm_analyzer import (
-    ClassScores,
     VLMAnalysisResult,
     VLMCallOutput,
     VLMAnalyzer as GeminiAnalyzer,
@@ -27,6 +26,7 @@ logger = logging.getLogger(__name__)
 GROQ_MODEL = "qwen/qwen3.8-27b"
 CLOUDFLARE_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"
 GROQ_MAX_IMAGES = 3
+_PROVIDER_COOLDOWNS: Dict[str, float] = {}
 
 
 class MultiProviderVLMAnalyzer:
@@ -35,7 +35,7 @@ class MultiProviderVLMAnalyzer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.gemini = GeminiAnalyzer(settings)
-        self.provider_cooldowns: Dict[str, float] = {}
+        self.provider_cooldowns = _PROVIDER_COOLDOWNS
         self.last_provider = "NONE"
         self.last_model = "NONE"
         self.last_provider_error: Optional[str] = None
@@ -90,6 +90,7 @@ class MultiProviderVLMAnalyzer:
                     model = CLOUDFLARE_MODEL
                 else:
                     result = await self.gemini.analyze_buffer(buffer_frames, trigger_label)
+                    result = replace(result, call_cost_usd=0.0, cost_uncertain=False)
                     model = self.settings.gemini_model
 
                 self.last_provider = provider
@@ -126,21 +127,15 @@ class MultiProviderVLMAnalyzer:
         # Groq Qwen Vision accepts at most three images per request. Preserve
         # temporal coverage by selecting the beginning, midpoint, and newest frame.
         selected = [sampled[0], sampled[len(sampled) // 2], sampled[-1]]
-        content: List[dict] = [{
-            "type": "text",
-            "text": (
-                VLM_SYSTEM_PROMPT
-                + f"\\nSTAGE 1 TRIGGER: {trigger_label}. These are three chronologically "
-                "spaced frames from the monitoring window. Return only the required JSON."
-            ),
-        }]
+        prompt = _provider_prompt(trigger_label)
+        content: List[dict] = [{"type": "text", "text": prompt}]
         for label, jpeg in selected:
-            import base64
             encoded = base64.b64encode(jpeg).decode("ascii")
             content.append({
                 "type": "image_url",
                 "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
             })
+        started = time.perf_counter()
         async with httpx.AsyncClient(timeout=45.0) as client:
             response = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -156,19 +151,11 @@ class MultiProviderVLMAnalyzer:
             response.raise_for_status()
             data = response.json()
         text = data["choices"][0]["message"]["content"]
-        return _to_result(text, data.get("usage"), "GROQ")
+        return _to_result(text, data.get("usage"), "GROQ", int((time.perf_counter() - started) * 1000))
 
     async def _call_cloudflare(self, sampled, trigger_label: str) -> VLMCallOutput:
-        import base64
         selected = [sampled[0], sampled[len(sampled) // 2], sampled[-1]]
-        content: List[dict] = [{
-            "type": "text",
-            "text": (
-                VLM_SYSTEM_PROMPT
-                + f"\\nSTAGE 1 TRIGGER: {trigger_label}. These are three chronologically "
-                "spaced frames from the monitoring window. Return only the required JSON."
-            ),
-        }]
+        content: List[dict] = [{"type": "text", "text": _provider_prompt(trigger_label)}]
         for label, jpeg in selected:
             encoded = base64.b64encode(jpeg).decode("ascii")
             content.append({
@@ -179,6 +166,7 @@ class MultiProviderVLMAnalyzer:
             "https://api.cloudflare.com/client/v4/accounts/"
             f"{self.settings.cloudflare_account_id}/ai/v1/chat/completions"
         )
+        started = time.perf_counter()
         async with httpx.AsyncClient(timeout=45.0) as client:
             response = await client.post(
                 url,
@@ -194,7 +182,7 @@ class MultiProviderVLMAnalyzer:
             response.raise_for_status()
             data = response.json()
         text = data["choices"][0]["message"]["content"]
-        return _to_result(text, data.get("usage"), "CLOUDFLARE")
+        return _to_result(text, data.get("usage"), "CLOUDFLARE", int((time.perf_counter() - started) * 1000))
 
 
 def settings_flag(value: bool) -> bool:
@@ -226,7 +214,21 @@ def _cooldown_seconds(provider: str, status: Optional[int], exc: Exception) -> f
     return 90.0
 
 
-def _to_result(text: str, usage: Optional[dict], provider: str) -> VLMCallOutput:
+def _provider_prompt(trigger_label: str) -> str:
+    prompt = VLM_SYSTEM_PROMPT.replace(
+        "You receive 8 sequential video frames spanning up to 15 seconds",
+        "You receive 3 chronologically spaced video frames sampled from a buffer spanning up to 15 seconds",
+    )
+    return (prompt + f"\\nSTAGE 1 TRIGGER: {trigger_label}. "
+        "Return exactly one JSON object with keys: narrative_summary (string), "
+        "lowering_speed_category (string), lowering_duration_sec (number), "
+        "body_support_context (string), scores (object containing numeric sitting, standing, "
+        "walking, using_an_object, lying_resting, possible_fall_review, unclear_other, "
+        "no_person_visible), and evidence_needs_review (boolean). "
+        "All eight scores must sum to 100. Do not add markdown or other text.")
+
+
+def _to_result(text: str, usage: Optional[dict], provider: str, duration_ms: int) -> VLMCallOutput:
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"{provider} returned an empty response")
     cleaned = text.strip()
@@ -251,7 +253,7 @@ def _to_result(text: str, usage: Optional[dict], provider: str) -> VLMCallOutput
         # These providers are activated only in explicitly confirmed free-tier mode.
         call_cost_usd=0.0,
         cost_uncertain=True,
-        request_duration_ms=1,
+        request_duration_ms=max(1, duration_ms),
         input_tokens=int(input_tokens) if input_tokens is not None else None,
         output_tokens=int(output_tokens) if output_tokens is not None else None,
     )
