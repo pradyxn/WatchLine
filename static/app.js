@@ -39,6 +39,11 @@ import {
   const fullFrameToggleEl = document.getElementById("fullFrameToggle");
   const mirrorPreviewToggleEl = document.getElementById("mirrorPreviewToggle");
   const modeStatusEl = document.getElementById("modeStatus");
+  const voiceResponseControlsEl = document.getElementById("voiceResponseControls");
+  const voiceResponseStatusEl = document.getElementById("voiceResponseStatus");
+  const btnVoiceOkay = document.getElementById("btnVoiceOkay");
+  const btnVoiceHelp = document.getElementById("btnVoiceHelp");
+  const btnVoiceDispatch = document.getElementById("btnVoiceDispatch");
 
   const narrativeTextEl = document.getElementById("narrativeText");
   const metricTimeEl = document.getElementById("metricTime");
@@ -89,6 +94,12 @@ import {
   let reconnectTimerId = null;
   let voiceGeneration = 0;
   let isSimulatedMode = false;
+  let voiceSessionActive = false;
+  let microphonePermissionGranted = false;
+  let listenDeadlineAt = 0;
+  let pendingServerCommands = [];
+  let pendingActionTimers = new Map();
+  let nextActionSequence = 0;
 
   function renderDiagnostics() {
     const vision = (serverDiagnostics && serverDiagnostics.vision) || {};
