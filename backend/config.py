@@ -38,6 +38,15 @@ class Settings(BaseSettings):
     gemini_input_cost_per_1m: float = 0.75
     gemini_output_cost_per_1m: float = 3.75
 
+    # Free-tier-only multimodal provider routing. Paid providers are intentionally excluded.
+    ai_provider_order: str = "groq,cloudflare,gemini"
+    groq_api_key: str = ""
+    groq_free_tier_only: bool = False
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    cloudflare_free_tier_only: bool = False
+    gemini_free_tier_only: bool = True
+
     # MediaPipe PoseLandmarker model.
     models_dir: Path = Path("models")
     pose_model_filename: str = "pose_landmarker_lite.task"
