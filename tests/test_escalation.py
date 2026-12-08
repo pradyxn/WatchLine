@@ -45,6 +45,75 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.state, STATE_MONITORING)
         await manager.reset()
 
+    async def test_im_not_okay_enters_help_confirmation_not_dispatch(self):
+        manager, events = self.create_manager()
+        manager.simulation_mode = True
+        await manager.on_vlm_result(
+            {"POSSIBLE FALL · REVIEW": 80.0},
+            "SIMULATED FALL",
+            now_mono=1.0,
+        )
+        self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
+
+        result = await manager.on_voice_result(
+            "I'm not okay",
+            is_final=True,
+            now_mono=2.0,
+        )
+
+        self.assertEqual(result, "HELP_CONFIRMATION")
+        self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+        self.assertIn("alert your family", events[-1].speak_text.lower())
+        self.assertEqual(manager.last_dispatch_status if hasattr(manager, "last_dispatch_status") else None, None)
+        await manager.reset()
+
+    async def test_standalone_help_enters_confirmation_stage(self):
+        manager, _events = self.create_manager()
+        manager.simulation_mode = True
+        await manager.on_vlm_result(
+            {"POSSIBLE FALL · REVIEW": 80.0},
+            "SIMULATED FALL",
+            now_mono=1.0,
+        )
+
+        result = await manager.on_voice_result("help", is_final=True, now_mono=2.0)
+
+        self.assertEqual(result, "HELP_CONFIRMATION")
+        self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+        await manager.reset()
+
+    async def test_explicit_emergency_request_dispatches_in_simulation_only(self):
+        manager, events = self.create_manager()
+        manager.simulation_mode = True
+        manager.state = STATE_VOICE_CHECK_1
+
+        result = await manager.on_voice_result(
+            "Call emergency services",
+            is_final=True,
+            now_mono=1.0,
+        )
+        await manager._dispatch_task
+
+        self.assertEqual(result, "DIRECT_DISPATCH")
+        self.assertEqual(manager.state, STATE_DISPATCHED)
+        self.assertEqual(events[-1].dispatch_status, "SIMULATION_SUPPRESSED")
+        await manager.close()
+
+    async def test_unrecognized_response_is_reported_without_dispatch(self):
+        manager, _events = self.create_manager()
+        manager.simulation_mode = True
+        manager.state = STATE_VOICE_CHECK_1
+
+        result = await manager.on_voice_result(
+            "the weather is nice",
+            is_final=True,
+            now_mono=1.0,
+        )
+
+        self.assertEqual(result, "UNRECOGNIZED")
+        self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
+        await manager.reset()
+
     async def test_reset_cancels_dispatch_task(self):
         manager, _events = self.create_manager()
         started = asyncio.Event()
