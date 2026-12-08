@@ -263,6 +263,10 @@ import {
 
   // Half-Duplex Voice Agent (TTS + STT)
   let activeRecognition = null;
+  let whisperRecorder = null;
+  let whisperStream = null;
+  let whisperChunks = [];
+  let whisperStopTimer = null;
   let listenAttemptId = 0;
   let listenTimeoutId = null;
   let tailTimerId = null;
@@ -290,6 +294,100 @@ import {
       captionHideTimerId = setTimeout(() => {
         voiceCaptionEl.hidden = true;
       }, autoHideMs);
+    }
+  }
+
+  function stopWhisperCapture() {
+    if (whisperStopTimer) {
+      clearTimeout(whisperStopTimer);
+      whisperStopTimer = null;
+    }
+    const recorder = whisperRecorder;
+    whisperRecorder = null;
+    if (recorder && recorder.state !== "inactive") {
+      try { recorder.stop(); } catch (error) { /* already stopped */ }
+    }
+    if (whisperStream) {
+      whisperStream.getTracks().forEach((track) => track.stop());
+      whisperStream = null;
+    }
+    whisperChunks = [];
+  }
+
+  async function startWhisperFallback(attemptId) {
+    if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
+      voiceResponseControlsEl.hidden = false;
+      voiceResponseStatusEl.textContent = "VOICE RECOGNITION UNAVAILABLE. USE THE RESPONSE BUTTONS.";
+      return;
+    }
+    try {
+      setVoiceDiagnostics({ stt_status: "starting Groq Whisper fallback" });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      if (attemptId !== listenAttemptId || !voiceSessionActive || voiceHandled) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      whisperStream = stream;
+      whisperChunks = [];
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg"].find(
+        (type) => MediaRecorder.isTypeSupported(type)
+      );
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      whisperRecorder = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size) whisperChunks.push(event.data);
+      };
+      recorder.onerror = () => {
+        setVoiceDiagnostics({ stt_status: "Groq Whisper audio capture failed" });
+        stopWhisperCapture();
+      };
+      recorder.onstop = async () => {
+        const blob = new Blob(whisperChunks, { type: recorder.mimeType || "audio/webm" });
+        if (whisperStream) whisperStream.getTracks().forEach((track) => track.stop());
+        whisperStream = null;
+        whisperRecorder = null;
+        whisperChunks = [];
+        if (attemptId !== listenAttemptId || voiceHandled || !voiceSessionActive || !blob.size) return;
+        try {
+          const form = new FormData();
+          form.append("file", blob, "voice-checkin.webm");
+          setVoiceDiagnostics({ stt_status: "transcribing with Groq Whisper" });
+          const response = await fetch("/api/transcribe", { method: "POST", body: form });
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload.detail || ("HTTP " + response.status));
+          const transcript = String(payload.transcript || "").trim();
+          if (transcript && attemptId === listenAttemptId && !voiceHandled) {
+            showCaption(transcript);
+            submitVoiceIntent(transcript, "Groq Whisper");
+          } else {
+            setVoiceDiagnostics({ stt_status: "Whisper returned no transcript" });
+            voiceResponseControlsEl.hidden = false;
+            voiceResponseStatusEl.textContent = "I COULD NOT HEAR A CLEAR RESPONSE. USE THE BUTTONS BELOW.";
+          }
+        } catch (error) {
+          setVoiceDiagnostics({
+            stt_status: "Whisper fallback unavailable",
+            last_recognition_error: String(error.message || error),
+          });
+          voiceResponseControlsEl.hidden = false;
+          voiceResponseStatusEl.textContent = "VOICE TRANSCRIPTION UNAVAILABLE. USE THE RESPONSE BUTTONS.";
+        }
+      };
+      recorder.start();
+      setVoiceDiagnostics({ stt_status: "recording short voice response for Whisper" });
+      const remaining = Math.max(1000, listenDeadlineAt - Date.now() - 700);
+      whisperStopTimer = setTimeout(() => {
+        whisperStopTimer = null;
+        if (recorder.state !== "inactive") recorder.stop();
+      }, Math.min(4000, remaining));
+    } catch (error) {
+      const name = error && error.name ? error.name : "WhisperCaptureError";
+      setVoiceDiagnostics({ stt_status: "Whisper microphone capture failed", last_recognition_error: name });
+      voiceResponseControlsEl.hidden = false;
+      voiceResponseStatusEl.textContent = "MICROPHONE CAPTURE FAILED. USE THE RESPONSE BUTTONS.";
     }
   }
 
@@ -321,6 +419,7 @@ import {
       listenTimeoutId = null;
     }
     stopRecognition();
+    stopWhisperCapture();
     setVoiceDiagnostics({ stt_status: "idle" });
   }
 
@@ -349,7 +448,9 @@ import {
     listenDeadlineAt = existingDeadlineAt || Date.now() + durationMs;
     listenTimeoutId = setTimeout(() => {
       listenTimeoutId = null;
+      voiceHandled = true;
       stopRecognition();
+      stopWhisperCapture();
       setVoiceDiagnostics({
         stt_status: voiceHandled
           ? "final transcript sent; server response pending"
@@ -366,7 +467,8 @@ import {
       voiceResponseControlsEl.hidden = false;
       voiceResponseStatusEl.textContent =
         "THIS BROWSER DOES NOT SUPPORT SPEECH RECOGNITION. USE I'M OKAY, I NEED HELP, OR CALL EMERGENCY SERVICES.";
-      showCaption("SPEECH RECOGNITION IS UNAVAILABLE. USE THE RESPONSE BUTTONS BELOW.");
+      showCaption("BROWSER SPEECH RECOGNITION UNAVAILABLE. TRYING GROQ WHISPER.");
+      startWhisperFallback(attemptId);
       return;
     }
 
@@ -416,6 +518,9 @@ import {
             voiceResponseStatusEl.textContent =
               "MICROPHONE ACCESS WAS DENIED. ALLOW MICROPHONE PERMISSION OR USE THE RESPONSE BUTTONS.";
             showCaption("MICROPHONE ACCESS WAS DENIED. USE THE RESPONSE BUTTONS BELOW.");
+          } else {
+            stopRecognition();
+            startWhisperFallback(attemptId);
           }
         };
 
@@ -447,13 +552,10 @@ import {
           const remainingMs = listenDeadlineAt - Date.now();
           if (remainingMs <= 0) return;
           setVoiceDiagnostics({
-            stt_status: "recognition ended; retrying within the active response window",
-            last_recognition_error: "Speech recognition ended before a final transcript.",
+            stt_status: "browser recognition ended without a final transcript; switching to Whisper",
+            last_recognition_error: "No final browser transcript was received.",
           });
-          tailTimerId = setTimeout(() => {
-            tailTimerId = null;
-            startListening(Math.ceil(remainingMs / 1000), listenDeadlineAt);
-          }, 300);
+          startWhisperFallback(attemptId);
         };
 
         activeRecognition = rec;
@@ -638,6 +740,7 @@ import {
       tailTimerId = null;
     }
     stopRecognition();
+    stopWhisperCapture();
     setVoiceDiagnostics({
       stt_status: `${source} sent`,
       last_transcript: transcript,
