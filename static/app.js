@@ -323,6 +323,8 @@ import {
 
   function stopAllVoice() {
     voiceGeneration += 1;
+    voiceSessionActive = false;
+    voiceResponseControlsEl.hidden = true;
     stopListening();
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -331,117 +333,166 @@ import {
     showCaption(null);
   }
 
-  function startListening(listenSec) {
+  function startListening(listenSec, existingDeadlineAt = null) {
     stopListening();
     voiceHandled = false;
+    if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
+      setVoiceDiagnostics({ stt_status: "voice session is not connected" });
+      return;
+    }
 
     const durationMs = Math.max(1000, Number(listenSec) * 1000);
+    listenDeadlineAt = existingDeadlineAt || Date.now() + durationMs;
     listenTimeoutId = setTimeout(() => {
       listenTimeoutId = null;
       stopRecognition();
       setVoiceDiagnostics({
-        stt_status: voiceHandled ? "final transcript sent; server response pending" : "timed out without final transcript",
+        stt_status: voiceHandled
+          ? "final transcript sent; server response pending"
+          : "timed out without final transcript",
       });
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "voice_timeout" }));
-      }
-    }, durationMs);
+      if (voiceSessionActive) sendServerCommand("voice_timeout");
+    }, Math.max(0, listenDeadlineAt - Date.now()));
 
     if (!SpeechRecognitionCtor) {
       setVoiceDiagnostics({
         stt_status: "unsupported",
-        last_recognition_error: `SpeechRecognition is unavailable in ${browserName}; use Chrome or Edge.`,
+        last_recognition_error: `SpeechRecognition is unavailable in ${browserName}; use the response buttons or Chrome/Edge.`,
       });
-      showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. USE CHROME OR EDGE.`);
+      voiceResponseControlsEl.hidden = false;
+      voiceResponseStatusEl.textContent =
+        "THIS BROWSER DOES NOT SUPPORT SPEECH RECOGNITION. USE I'M OKAY, I NEED HELP, OR CALL EMERGENCY SERVICES.";
+      showCaption("SPEECH RECOGNITION IS UNAVAILABLE. USE THE RESPONSE BUTTONS BELOW.");
       return;
     }
 
-    try {
-      const rec = new SpeechRecognitionCtor();
-      rec.lang = "en-US";
-      rec.interimResults = true;
-      rec.continuous = true;
+    const startRecognition = () => {
+      if (
+        !voiceSessionActive ||
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        voiceHandled ||
+        Date.now() >= listenDeadlineAt
+      ) {
+        return;
+      }
 
-      rec.onresult = (event) => {
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const result = event.results[i];
-          const transcript = (result[0]?.transcript || "").trim();
-          if (!transcript) continue;
-          showCaption(transcript);
-          if (result.isFinal && !voiceHandled && ws && ws.readyState === WebSocket.OPEN) {
-            voiceHandled = true;
-            setVoiceDiagnostics({
-              stt_status: "final transcript sent",
-              last_transcript: transcript,
-              last_recognition_error: "",
-            });
-            ws.send(
-              JSON.stringify({
-                type: "voice_result",
-                transcript,
-                is_final: true,
-              })
-            );
-            stopRecognition();
-          }
-        }
-      };
+      try {
+        const rec = new SpeechRecognitionCtor();
+        rec.lang = "en-US";
+        rec.interimResults = true;
+        rec.continuous = true;
 
-      rec.onerror = (event) => {
-        const error = event.error || "unknown";
-        const permissionError = error === "not-allowed" || error === "service-not-allowed";
-        setVoiceDiagnostics({
-          stt_status: `error: ${error}`,
-          microphone_permission: permissionError ? "denied" : voiceDiagnostics.microphone_permission,
-          last_recognition_error: error,
-        });
-        if (permissionError) {
-          if (listenTimeoutId) {
-            clearTimeout(listenTimeoutId);
-            listenTimeoutId = null;
+        rec.onresult = (event) => {
+          for (let i = event.resultIndex; i < event.results.length; i += 1) {
+            const result = event.results[i];
+            const transcript = (result[0]?.transcript || "").trim();
+            if (!transcript) continue;
+            showCaption(transcript);
+            if (result.isFinal && !voiceHandled) {
+              submitVoiceIntent(transcript, "speech recognition");
+            }
           }
-          stopRecognition();
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "voice_timeout" }));
-          }
-          showCaption("MICROPHONE ACCESS WAS DENIED. CHECK BROWSER PERMISSIONS.");
-        }
-      };
+        };
 
-      rec.onstart = () => {
-        const sttStartedAt = performance.now();
-        setVoiceDiagnostics({
-          stt_status: "listening",
-          stt_started_at_ms: sttStartedAt,
-          stt_start_delay_ms:
-            voiceDiagnostics.tts_finished_at_ms === null
-              ? null
-              : Math.round(sttStartedAt - voiceDiagnostics.tts_finished_at_ms),
-        });
-      };
-      rec.onend = () => {
-        if (activeRecognition === rec) {
+        rec.onerror = (event) => {
+          const error = event.error || "unknown";
+          const permissionError =
+            error === "not-allowed" || error === "service-not-allowed";
+          setVoiceDiagnostics({
+            stt_status: `error: ${error}`,
+            microphone_permission: permissionError
+              ? "denied"
+              : voiceDiagnostics.microphone_permission,
+            last_recognition_error: error,
+          });
+          if (permissionError) {
+            voiceResponseControlsEl.hidden = false;
+            voiceResponseStatusEl.textContent =
+              "MICROPHONE ACCESS WAS DENIED. ALLOW MICROPHONE PERMISSION OR USE THE RESPONSE BUTTONS.";
+            showCaption("MICROPHONE ACCESS WAS DENIED. USE THE RESPONSE BUTTONS BELOW.");
+          }
+        };
+
+        rec.onstart = () => {
+          const sttStartedAt = performance.now();
+          setVoiceDiagnostics({
+            stt_status: "listening",
+            stt_started_at_ms: sttStartedAt,
+            stt_start_delay_ms:
+              voiceDiagnostics.tts_finished_at_ms === null
+                ? null
+                : Math.round(sttStartedAt - voiceDiagnostics.tts_finished_at_ms),
+          });
+          voiceResponseStatusEl.textContent = "LISTENING · SAY I'M OKAY OR TELL WATCHLINE YOU NEED HELP.";
+        };
+
+        rec.onend = () => {
+          if (activeRecognition !== rec) return;
           activeRecognition = null;
-          if (!voiceHandled) {
-            setVoiceDiagnostics({
-              stt_status: "recognition ended before a final transcript",
-              last_recognition_error: "Speech recognition ended unexpectedly.",
-            });
-          }
-        }
-      };
+          if (voiceHandled || !voiceSessionActive || !listenTimeoutId) return;
 
-      activeRecognition = rec;
-      rec.start();
-      setVoiceDiagnostics({ stt_status: "starting" });
-    } catch (err) {
-      activeRecognition = null;
-      setVoiceDiagnostics({
-        stt_status: "failed to start",
-        last_recognition_error: String(err.message || err),
-      });
-      showCaption(`SPEECH RECOGNITION FAILED: ${String(err.message || err).toUpperCase()}`);
-    }
+          const remainingMs = listenDeadlineAt - Date.now();
+          if (remainingMs <= 0) return;
+          setVoiceDiagnostics({
+            stt_status: "recognition ended; retrying within the active response window",
+            last_recognition_error: "Speech recognition ended before a final transcript.",
+          });
+          tailTimerId = setTimeout(() => {
+            tailTimerId = null;
+            startListening(Math.ceil(remainingMs / 1000), listenDeadlineAt);
+          }, 300);
+        };
+
+        activeRecognition = rec;
+        rec.start();
+        setVoiceDiagnostics({ stt_status: "starting" });
+      } catch (error) {
+        activeRecognition = null;
+        setVoiceDiagnostics({
+          stt_status: "failed to start",
+          last_recognition_error: String(error.message || error),
+        });
+        voiceResponseControlsEl.hidden = false;
+        voiceResponseStatusEl.textContent = "SPEECH INPUT COULD NOT START. USE THE RESPONSE BUTTONS.";
+        showCaption(`SPEECH RECOGNITION FAILED: ${String(error.message || error).toUpperCase()}`);
+      }
+    };
+
+    const requestMicrophoneAndStart = async () => {
+      try {
+        if (!microphonePermissionGranted && navigator.mediaDevices?.getUserMedia) {
+          const audioStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+          audioStream.getTracks().forEach((track) => track.stop());
+          microphonePermissionGranted = true;
+          setVoiceDiagnostics({ microphone_permission: "granted" });
+        }
+        startRecognition();
+      } catch (error) {
+        const name = error && error.name ? error.name : "MicrophoneError";
+        const denied = name === "NotAllowedError" || name === "PermissionDeniedError";
+        setVoiceDiagnostics({
+          stt_status: denied ? "microphone permission denied" : "microphone unavailable",
+          microphone_permission: denied ? "denied" : "unavailable",
+          last_recognition_error: name,
+        });
+        voiceResponseControlsEl.hidden = false;
+        voiceResponseStatusEl.textContent = denied
+          ? "MICROPHONE ACCESS WAS DENIED. ALLOW IT IN BROWSER SITE SETTINGS OR USE THE RESPONSE BUTTONS."
+          : "MICROPHONE IS UNAVAILABLE. CHECK THE DEVICE OR USE THE RESPONSE BUTTONS.";
+        showCaption(voiceResponseStatusEl.textContent);
+        // Keep the response window open. The manual controls remain usable.
+      }
+    };
+
+    requestMicrophoneAndStart();
   }
 
   function speakAndMaybeListen(speakText, listenSec) {
@@ -472,7 +523,7 @@ import {
       if (listenSec && listenSec > 0) {
         setVoiceDiagnostics({ stt_status: "waiting for 300 ms audio tail" });
         tailTimerId = setTimeout(() => {
-          if (generation === voiceGeneration && running) startListening(listenSec);
+          if (generation === voiceGeneration && voiceSessionActive) startListening(listenSec);
           tailTimerId = null;
         }, 300); // Required 300 ms acoustic tail delay
       }
@@ -558,7 +609,7 @@ import {
     return requestId;
   }
 
-  function submitVoiceIntent(transcript) {
+  function submitVoiceIntent(transcript, source = "manual response") {
     if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
       voiceResponseStatusEl.textContent = "VOICE SESSION IS NOT CONNECTED. WAIT FOR THE PROMPT AND TRY AGAIN.";
       return;
@@ -574,7 +625,7 @@ import {
     }
     stopRecognition();
     setVoiceDiagnostics({
-      stt_status: "manual response sent",
+      stt_status: `${source} sent`,
       last_transcript: transcript,
       last_recognition_error: "",
     });
