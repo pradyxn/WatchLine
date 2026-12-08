@@ -9,8 +9,8 @@ The application combines a local MediaPipe Tasks PoseLandmarker motion gate, a f
 - Python 3.12
 - On Linux, install dependencies using `uv pip install --system -r requirements.txt --override vercel-overrides.txt` so MediaPipe uses headless OpenCV (the Windows PowerShell commands below continue to use the standard desktop OpenCV wheel).
 - Node.js 20+ (only needed for the standalone camera-framing tests)
-- Chrome or Edge recommended for camera and Web Speech API support
-- Camera permission; microphone permission is requested by browser speech recognition when voice interaction begins
+- Chrome or Edge recommended for camera, Web Speech API, and MediaRecorder fallback support
+- Camera permission; microphone permission is requested when voice interaction begins. Browser speech recognition is primary; Groq Whisper is used only if browser recognition fails and the Groq free-tier key is configured.
 
 ## Setup on Windows PowerShell
 
@@ -24,7 +24,7 @@ Copy-Item .env.example .env
 
 Edit `.env` only when you intentionally enable optional integrations. To use Groq as the primary vision provider, create a free Groq account and set `GROQ_API_KEY` plus `GROQ_FREE_TIER_ONLY=true`. To add Cloudflare as the second provider, use a Cloudflare Workers **Free** account, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_FREE_TIER_ONLY=true`. Keep `GEMINI_FREE_TIER_ONLY=true`; Gemini is the final fallback and requires `GEMINI_ENABLED=true` plus a real `GEMINI_API_KEY`. Set `AI_PROVIDER_ORDER=groq,cloudflare,gemini`. Do not upgrade Groq to Developer or Cloudflare Workers to Paid: those plans can bill usage. The boolean `*_FREE_TIER_ONLY` flags are explicit operator confirmations, not billing-enforcement APIs. OpenAI API inference is excluded to maintain the no-spend requirement. Webhook and Twilio destinations are optional and can incur charges if configured. Never commit `.env`.
 
-The eight dashboard percentages are Gemini's eight-class model scores, not direct MediaPipe probabilities. Before the first valid Gemini result, the rows show `—%` (unavailable), not fake zero-confidence values. After a successful structured response from any configured vision provider, the eight scores are validated to sum to 100%, ranked, and displayed. Simulation scores are clearly labelled as simulated. If no provider returns a valid response, the rows remain unavailable rather than showing fabricated zero scores.
+The eight dashboard percentages are the selected vision provider's eight-class model scores, not direct MediaPipe probabilities. Before the first valid Gemini result, the rows show `—%` (unavailable), not fake zero-confidence values. After a successful structured response from any configured vision provider, the eight scores are validated to sum to 100%, ranked, and displayed. Simulation scores are clearly labelled as simulated. If no provider returns a valid response, the rows remain unavailable rather than showing fabricated zero scores.
 
 For Vercel, configure provider credentials as encrypted environment variables for the intended deployment targets, then redeploy. Set the `*_FREE_TIER_ONLY` confirmation flags only after checking each provider account remains on its free plan. Do not put keys in Git, browser variables, screenshots, or chat. `/health` lists only providers whose keys and free-tier confirmation flags are present. A configured provider is not considered verified until a real request succeeds.
 
