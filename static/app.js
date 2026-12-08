@@ -468,7 +468,7 @@ import {
       });
       voiceResponseControlsEl.hidden = false;
       voiceResponseStatusEl.textContent =
-        "THIS BROWSER DOES NOT SUPPORT SPEECH RECOGNITION. USE I'M OKAY, I NEED HELP, OR CALL EMERGENCY SERVICES.";
+        "BROWSER SPEECH RECOGNITION UNAVAILABLE. TRYING GROQ WHISPER; USE BUTTONS IF TRANSCRIPTION FAILS.";
       showCaption("BROWSER SPEECH RECOGNITION UNAVAILABLE. TRYING GROQ WHISPER.");
       startWhisperFallback(attemptId);
       return;
@@ -570,8 +570,9 @@ import {
           last_recognition_error: String(error.message || error),
         });
         voiceResponseControlsEl.hidden = false;
-        voiceResponseStatusEl.textContent = "SPEECH INPUT COULD NOT START. USE THE RESPONSE BUTTONS.";
-        showCaption(`SPEECH RECOGNITION FAILED: ${String(error.message || error).toUpperCase()}`);
+        voiceResponseStatusEl.textContent = "BROWSER SPEECH INPUT FAILED. TRYING GROQ WHISPER.";
+        showCaption("SPEECH RECOGNITION FAILED: " + String(error.message || error).toUpperCase());
+        startWhisperFallback(attemptId);
       }
     };
 
