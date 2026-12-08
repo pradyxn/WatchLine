@@ -299,8 +299,10 @@ class MonitorSession:
                 self.queued_trigger = trigger_label
             return
 
-        if not bypass_cooldown and self.last_vlm_t_mono is not None:
-            if (now_mono - self.last_vlm_t_mono) < 1.5:
+        # Gemini free-tier quotas are shared across sessions. Keep a conservative
+        # per-session ceiling and do not let safety-triggered calls bypass it.
+        if self.last_vlm_t_mono is not None:
+            if (now_mono - self.last_vlm_t_mono) < 15.0:
                 return
 
         self.vlm_in_flight = True
@@ -363,17 +365,41 @@ class MonitorSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self.gemini_status = "ERROR"
             self.gemini_last_duration_ms = int(
                 (time.perf_counter() - started) * 1000
             )
-            self.gemini_last_error = type(exc).__name__
-            self._gemini_retry_after_mono = time.monotonic() + 5.0
+            response = getattr(exc, "response", None)
+            status_code = (
+                getattr(exc, "code", None)
+                or getattr(exc, "status_code", None)
+                or getattr(response, "status_code", None)
+            )
+            try:
+                status_code = int(status_code) if status_code is not None else None
+            except (TypeError, ValueError):
+                status_code = None
+
+            if status_code == 429:
+                retry_delay = 60.0
+                self.gemini_status = "RATE_LIMITED"
+                self.gemini_last_error = (
+                    "RATE_LIMITED_429 · GEMINI QUOTA REACHED; RETRYING IN 60 SECONDS"
+                )
+            else:
+                retry_delay = 15.0
+                self.gemini_status = "ERROR"
+                self.gemini_last_error = (
+                    f"API_ERROR_{status_code}" if status_code else type(exc).__name__
+                )
+
+            self._gemini_retry_after_mono = time.monotonic() + retry_delay
             self.queued_trigger = None
             logger.error(
-                "Gemini request failed: model=%s duration_ms=%d error=%s",
+                "Gemini request failed: model=%s duration_ms=%d http_status=%s retry_after_sec=%d error=%s",
                 self.settings.gemini_model,
                 self.gemini_last_duration_ms,
+                status_code,
+                int(retry_delay),
                 self.gemini_last_error,
             )
         finally:
