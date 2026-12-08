@@ -98,9 +98,22 @@ async def serve_index() -> FileResponse:
 @app.get("/health")
 async def health() -> dict:
     settings = get_settings()
-    gemini_configured = settings.gemini_enabled and is_real_gemini_key(
-        settings.gemini_api_key
+    gemini_configured = (
+        settings.gemini_enabled
+        and settings.gemini_free_tier_only
+        and is_real_gemini_key(settings.gemini_api_key)
     )
+    configured_providers = []
+    if settings.groq_free_tier_only and settings.groq_api_key.strip():
+        configured_providers.append("GROQ")
+    if (
+        settings.cloudflare_free_tier_only
+        and settings.cloudflare_account_id.strip()
+        and settings.cloudflare_api_token.strip()
+    ):
+        configured_providers.append("CLOUDFLARE")
+    if gemini_configured:
+        configured_providers.append("GEMINI")
     return {
         "status": "ready" if pose_runtime_ready else "degraded",
         "mediapipe_status": "ready" if pose_runtime_ready else "unavailable",
@@ -115,6 +128,11 @@ async def health() -> dict:
         ),
         "gemini_configured": gemini_configured,
         "gemini_model": settings.gemini_model,
+        "ai_provider_order": settings.ai_provider_order,
+        "free_vision_providers_configured": configured_providers,
+        "groq_free_tier_only": settings.groq_free_tier_only,
+        "cloudflare_free_tier_only": settings.cloudflare_free_tier_only,
+        "gemini_free_tier_only": settings.gemini_free_tier_only,
         "alert_webhook_configured": bool(settings.alert_webhook_url),
         "twilio_configured": all((
             settings.twilio_account_sid,
@@ -309,7 +327,9 @@ class MonitorSession:
             {
                 "type": "vlm_status",
                 "in_flight": True,
-                "model": self.settings.gemini_model,
+                "model": self.vlm_analyzer.last_model if self.vlm_analyzer.last_model != "NONE" else "AUTO",
+                "provider": self.vlm_analyzer.last_provider,
+                "available_providers": self.vlm_analyzer.available_providers,
             }
         )
         self._vlm_task = asyncio.create_task(self._run_vlm(trigger_label))
