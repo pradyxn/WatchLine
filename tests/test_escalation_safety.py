@@ -52,7 +52,14 @@ class EscalationSafetyTests(unittest.IsolatedAsyncioTestCase):
             # A later real analysis frame must not unlatch a demo session.
             await manager.on_vlm_result(FALL_SCORES, "SUBSEQUENT LIVE FRAME")
             self.assertTrue(manager.simulation_mode)
-            await manager.on_voice_result("help", is_final=True)
+            help_result = await manager.on_voice_result("help", is_final=True)
+            self.assertEqual(help_result, "HELP_CONFIRMATION")
+            self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+            dispatch_result = await manager.on_voice_result(
+                "call emergency services",
+                is_final=True,
+            )
+            self.assertEqual(dispatch_result, "DIRECT_DISPATCH")
             self.assertEqual(manager.state, STATE_DISPATCHED)
             await manager._dispatch_task
             client.assert_not_called()
