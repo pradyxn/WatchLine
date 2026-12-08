@@ -263,6 +263,7 @@ import {
 
   // Half-Duplex Voice Agent (TTS + STT)
   let activeRecognition = null;
+  let listenAttemptId = 0;
   let listenTimeoutId = null;
   let tailTimerId = null;
   let captionHideTimerId = null;
@@ -309,6 +310,8 @@ import {
   }
 
   function stopListening() {
+    listenAttemptId += 1;
+    listenDeadlineAt = 0;
     if (tailTimerId) {
       clearTimeout(tailTimerId);
       tailTimerId = null;
@@ -335,6 +338,7 @@ import {
 
   function startListening(listenSec, existingDeadlineAt = null) {
     stopListening();
+    const attemptId = listenAttemptId;
     voiceHandled = false;
     if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
       setVoiceDiagnostics({ stt_status: "voice session is not connected" });
@@ -368,6 +372,7 @@ import {
 
     const startRecognition = () => {
       if (
+        attemptId !== listenAttemptId ||
         !voiceSessionActive ||
         !ws ||
         ws.readyState !== WebSocket.OPEN ||
@@ -474,8 +479,10 @@ import {
           microphonePermissionGranted = true;
           setVoiceDiagnostics({ microphone_permission: "granted" });
         }
+        if (attemptId !== listenAttemptId) return;
         startRecognition();
       } catch (error) {
+        if (attemptId !== listenAttemptId) return;
         const name = error && error.name ? error.name : "MicrophoneError";
         const denied = name === "NotAllowedError" || name === "PermissionDeniedError";
         setVoiceDiagnostics({
