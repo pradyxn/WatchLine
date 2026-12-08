@@ -511,6 +511,77 @@ import {
     }
   }
 
+  function flushPendingServerCommands(socket = ws) {
+    if (!socket || socket !== ws || socket.readyState !== WebSocket.OPEN) return;
+
+    while (pendingServerCommands.length > 0) {
+      const command = pendingServerCommands.shift();
+      try {
+        socket.send(JSON.stringify(command));
+      } catch (error) {
+        pendingServerCommands.unshift(command);
+        setVoiceDiagnostics({
+          last_recognition_error: `Could not send ${command.type}: ${String(error.message || error)}`,
+        });
+        return;
+      }
+
+      const requestId = command.request_id;
+      if (requestId) {
+        const timeoutId = setTimeout(() => {
+          pendingActionTimers.delete(requestId);
+          const message = `SERVER DID NOT ACKNOWLEDGE ${String(command.type).replaceAll("_", " ").toUpperCase()}.`;
+          voiceResponseStatusEl.textContent = message;
+          if (command.type === "simulate_fall" || command.type === "reset") {
+            modeStatusEl.textContent = "ACTION NOT CONFIRMED";
+          }
+          showCaption(message);
+        }, 10000);
+        pendingActionTimers.set(requestId, timeoutId);
+      }
+    }
+  }
+
+  function sendServerCommand(type, payload = {}) {
+    const requestId = `wl-${Date.now()}-${++nextActionSequence}`;
+    pendingServerCommands.push({
+      type,
+      ...payload,
+      request_id: requestId,
+    });
+
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+      ws = null;
+      connectWebSocket();
+    }
+    flushPendingServerCommands();
+    return requestId;
+  }
+
+  function submitVoiceIntent(transcript) {
+    if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
+      voiceResponseStatusEl.textContent = "VOICE SESSION IS NOT CONNECTED. WAIT FOR THE PROMPT AND TRY AGAIN.";
+      return;
+    }
+    voiceHandled = true;
+    if (listenTimeoutId) {
+      clearTimeout(listenTimeoutId);
+      listenTimeoutId = null;
+    }
+    if (tailTimerId) {
+      clearTimeout(tailTimerId);
+      tailTimerId = null;
+    }
+    stopRecognition();
+    setVoiceDiagnostics({
+      stt_status: "manual response sent",
+      last_transcript: transcript,
+      last_recognition_error: "",
+    });
+    voiceResponseStatusEl.textContent = "SENDING RESPONSE TO WATCHLINE…";
+    sendServerCommand("voice_result", { transcript, is_final: true });
+  }
+
   // WebSocket Connection
   function connectWebSocket() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -522,6 +593,7 @@ import {
 
     socket.onopen = () => {
       publishClientDiagnostics();
+      flushPendingServerCommands(socket);
     };
 
     socket.onmessage = (event) => {
