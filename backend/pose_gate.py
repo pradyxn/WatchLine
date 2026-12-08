@@ -178,7 +178,7 @@ class PoseGate:
     def process_frame(
         self,
         jpeg_bytes: bytes,
-        last_vlm_t_mono: Optional[float],
+        last_trigger_t_mono: Optional[float],
         escalation_active: bool = False,
         t_mono: Optional[float] = None,
     ) -> Stage1Result:
@@ -229,7 +229,7 @@ class PoseGate:
             trigger_label, bypass_cooldown = self._classify_trigger(
                 metrics=metrics,
                 now_mono=now_mono,
-                last_vlm_t_mono=last_vlm_t_mono,
+                last_trigger_t_mono=last_trigger_t_mono,
             )
 
             # Update previous state
@@ -390,7 +390,7 @@ class PoseGate:
         self,
         metrics: PoseMetrics,
         now_mono: float,
-        last_vlm_t_mono: Optional[float],
+        last_trigger_t_mono: Optional[float],
     ) -> Tuple[str, bool]:
         bypass_cooldown = False
 
@@ -449,7 +449,7 @@ class PoseGate:
 
         # Heartbeat check
         heartbeat_interval = 10.0 if metrics.person_present else 20.0
-        if last_vlm_t_mono is None or (now_mono - last_vlm_t_mono) >= heartbeat_interval:
+        if last_trigger_t_mono is None or (now_mono - last_trigger_t_mono) >= heartbeat_interval:
             return TRIGGER_HEARTBEAT, False
 
         return TRIGGER_NO_CHANGE, False
