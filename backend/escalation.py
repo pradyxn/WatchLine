@@ -28,8 +28,21 @@ AFFIRMATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 
-EMERGENCY_RE = re.compile(
-    r"\b(help|call\s+911|911|emergency|hurt|injured|alert|family)\b",
+HELP_NEEDED_RE = re.compile(
+    r"\b(i'?m\s+not\s+(?:okay|ok|fine|alright)|"
+    r"i\s+am\s+not\s+(?:okay|ok|fine|alright)|"
+    r"not\s+(?:okay|ok|fine|alright)|"
+    r"i\s+fell|i\s+need\s+help|need\s+help|help\s+me|"
+    r"i'?m\s+(?:hurt|injured)|i\s+am\s+(?:hurt|injured)|"
+    r"need\s+assistance)\b",
+    re.IGNORECASE,
+)
+
+DIRECT_DISPATCH_RE = re.compile(
+    r"\b(911|112|emergency|call\s+(?:an?\s+)?ambulance|"
+    r"call\s+(?:emergency\s+services|my\s+family)|"
+    r"(?:alert|notify|contact)\s+(?:my\s+)?(?:family|emergency\s+contact)|"
+    r"send\s+(?:an?\s+)?(?:emergency\s+)?alert)\b",
     re.IGNORECASE,
 )
 
@@ -232,18 +245,18 @@ class EscalationManager:
         transcript: str,
         is_final: bool = True,
         now_mono: Optional[float] = None,
-    ) -> None:
-        if not is_final or self.state not in (
-            STATE_VOICE_CHECK_1,
-            STATE_VOICE_ESCALATION,
-        ):
-            return
+    ) -> str:
+        if not is_final:
+            return "IGNORED_INTERIM"
+        if self.state not in (STATE_VOICE_CHECK_1, STATE_VOICE_ESCALATION):
+            return "IGNORED_STATE"
         if not transcript or not transcript.strip():
-            return
+            return "EMPTY"
 
         now = now_mono if now_mono is not None else time.monotonic()
         text = transcript.strip()
 
+        # Affirmative language wins before help/dispatch matching.
         if AFFIRMATIVE_RE.search(text):
             await self._cancel_timers()
             self.state = STATE_MONITORING
@@ -258,10 +271,34 @@ class EscalationManager:
                     listen_sec=None,
                 )
             )
-            return
+            return "AFFIRMATIVE"
 
-        if EMERGENCY_RE.search(text):
+        # An explicit request to contact someone is the only spoken intent
+        # that dispatches immediately. Generic distress moves to confirmation.
+        if DIRECT_DISPATCH_RE.search(text):
             await self._enter_dispatched()
+            return "DIRECT_DISPATCH"
+
+        if HELP_NEEDED_RE.search(text) or re.search(r"\\bhelp\\b", text, re.IGNORECASE):
+            if self.state == STATE_VOICE_CHECK_1:
+                await self._enter_voice_escalation()
+                return "HELP_CONFIRMATION"
+            await self._emit_event(
+                EscalationEvent(
+                    state=STATE_VOICE_ESCALATION,
+                    alert_active=True,
+                    countdown_sec=self.countdown_sec,
+                    speak_text=(
+                        "I understand you need help. Do you want me to alert your family "
+                        "or contact emergency services? Say alert my family or call "
+                        "emergency services."
+                    ),
+                    listen_sec=8,
+                )
+            )
+            return "HELP_CONFIRMATION_REQUIRED"
+
+        return "UNRECOGNIZED"
 
     async def on_voice_timeout(self) -> None:
         if self.state != STATE_VOICE_CHECK_1:
