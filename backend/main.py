@@ -145,6 +145,7 @@ class MonitorSession:
 
         self.vlm_in_flight: bool = False
         self.last_vlm_t_mono: Optional[float] = None
+        self.last_pose_trigger_mono: Optional[float] = None
         self.queued_trigger: Optional[str] = None
         self.last_footer_text: str = "INITIALIZING / 0 MS"
         self.last_evidence_needs_review: bool = False
@@ -404,7 +405,7 @@ class MonitorSession:
         stage1 = await asyncio.to_thread(
             self.pose_gate.process_frame,
             jpeg_bytes,
-            self.last_vlm_t_mono,
+            self.last_pose_trigger_mono,
             self.escalation.is_review_or_escalation,
         )
         if self._closed:
@@ -425,6 +426,11 @@ class MonitorSession:
                 stage1.stage1_ms,
             )
         self.last_footer_text = f"{stage1.trigger_label} / {stage1.stage1_ms} MS"
+        # Record each pose-trigger attempt independently from successful Gemini
+        # requests. Otherwise an unconfigured Gemini key causes heartbeat checks
+        # to be emitted on every frame.
+        if stage1.trigger_label != TRIGGER_NO_CHANGE:
+            self.last_pose_trigger_mono = time.monotonic()
         await self._send_telemetry_tick()
 
         if stage1.should_call_vlm and stage1.trigger_label != TRIGGER_NO_CHANGE:
@@ -483,6 +489,7 @@ class MonitorSession:
             await asyncio.gather(capture_task, return_exceptions=True)
 
         self.last_vlm_t_mono = None
+        self.last_pose_trigger_mono = None
         self.session_start_mono = time.monotonic()
         self.total_cost_usd = 0.0
         self.cost_uncertain = False
