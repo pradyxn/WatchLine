@@ -75,6 +75,64 @@ class PoseGateTests(unittest.TestCase):
         self.assertEqual(trigger, TRIGGER_NO_CHANGE)
         self.assertFalse(bypass)
 
+    def test_heartbeat_waits_for_interval_after_last_pose_trigger_attempt(self):
+        gate = PoseGate(landmarker=FixedLandmarker([]))
+        absent = PoseMetrics(
+            person_present=False,
+            visible_core_count=0,
+            shoulder_mid_y=None,
+            hip_mid_y=None,
+            centroid_x=None,
+            centroid_y=None,
+            torso_angle_deg=None,
+            bbox_aspect_ratio=None,
+            hip_vy=0.0,
+        )
+
+        trigger, _ = gate._classify_trigger(
+            absent,
+            now_mono=19.9,
+            last_trigger_t_mono=1.0,
+        )
+        self.assertEqual(trigger, TRIGGER_NO_CHANGE)
+
+        trigger, _ = gate._classify_trigger(
+            absent,
+            now_mono=21.1,
+            last_trigger_t_mono=1.0,
+        )
+        self.assertNotEqual(trigger, TRIGGER_NO_CHANGE)
+
+    def test_visible_person_heartbeat_uses_ten_second_interval(self):
+        gate = PoseGate(landmarker=FixedLandmarker([]))
+        gate._prev_person_present = True
+        gate._prev_centroid = (0.5, 0.5)
+        visible = PoseMetrics(
+            person_present=True,
+            visible_core_count=5,
+            shoulder_mid_y=0.3,
+            hip_mid_y=0.6,
+            centroid_x=0.5,
+            centroid_y=0.5,
+            torso_angle_deg=0.0,
+            bbox_aspect_ratio=1.5,
+            hip_vy=0.0,
+        )
+
+        trigger, _ = gate._classify_trigger(
+            visible,
+            now_mono=10.9,
+            last_trigger_t_mono=1.0,
+        )
+        self.assertEqual(trigger, TRIGGER_NO_CHANGE)
+
+        trigger, _ = gate._classify_trigger(
+            visible,
+            now_mono=11.1,
+            last_trigger_t_mono=1.0,
+        )
+        self.assertNotEqual(trigger, TRIGGER_NO_CHANGE)
+
     def test_bgr_frame_is_converted_to_rgb_before_tasks_inference(self):
         detector = FixedLandmarker([])
         gate = PoseGate(landmarker=detector)
