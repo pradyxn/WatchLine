@@ -435,7 +435,14 @@ import {
         rec.onend = () => {
           if (activeRecognition !== rec) return;
           activeRecognition = null;
-          if (voiceHandled || !voiceSessionActive || !listenTimeoutId) return;
+          if (
+            voiceHandled ||
+            !voiceSessionActive ||
+            !listenTimeoutId ||
+            ["not-allowed", "service-not-allowed"].includes(
+              voiceDiagnostics.last_recognition_error
+            )
+          ) return;
 
           const remainingMs = listenDeadlineAt - Date.now();
           if (remainingMs <= 0) return;
