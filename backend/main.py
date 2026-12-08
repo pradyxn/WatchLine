@@ -10,6 +10,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 import cv2
+import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
