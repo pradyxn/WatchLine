@@ -120,11 +120,8 @@ async def health() -> dict:
         "mediapipe_error": pose_runtime_error,
         "model_ready": pose_runtime_ready,
         "gemini_status": (
-            "CONFIGURED_NOT_TESTED"
-            if gemini_configured
-            else "DISABLED"
-            if not settings.gemini_enabled
-            else "UNCONFIGURED"
+            "PROVIDERS_CONFIGURED" if configured_providers
+            else "NO_FREE_PROVIDER_CONFIGURED"
         ),
         "gemini_configured": gemini_configured,
         "gemini_model": settings.gemini_model,
@@ -428,7 +425,9 @@ class MonitorSession:
                     {
                         "type": "vlm_status",
                         "in_flight": False,
-                        "model": self.settings.gemini_model,
+                        "model": self.vlm_analyzer.last_model if self.vlm_analyzer.last_model != "NONE" else "AUTO",
+                        "provider": self.vlm_analyzer.last_provider,
+                        "available_providers": self.vlm_analyzer.available_providers,
                         "status": self.gemini_status,
                         "error": self.gemini_last_error,
                         "last_success_at": self.gemini_last_success_at,
@@ -539,11 +538,8 @@ class MonitorSession:
         self.last_footer_text = "SYSTEM RESET / 0 MS"
         self.last_evidence_needs_review = False
         self.gemini_status = (
-            "DISABLED"
-            if not self.settings.gemini_enabled
-            else "IDLE"
-            if is_real_gemini_key(self.settings.gemini_api_key)
-            else "UNCONFIGURED"
+            "IDLE" if self.vlm_analyzer.available_providers
+            else "NO_FREE_PROVIDER_CONFIGURED"
         )
         self.gemini_last_error = None
         self.gemini_last_duration_ms = None
