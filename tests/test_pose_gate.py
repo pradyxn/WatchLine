@@ -39,7 +39,7 @@ class PoseGateTests(unittest.TestCase):
 
         result = gate.process_frame(
             encode_frame(np.zeros((360, 640, 3), dtype=np.uint8)),
-            last_vlm_t_mono=None,
+            last_trigger_t_mono=None,
             t_mono=1.0,
         )
 
@@ -81,7 +81,7 @@ class PoseGateTests(unittest.TestCase):
         bgr = np.zeros((24, 32, 3), dtype=np.uint8)
         bgr[:, :, 2] = 255
 
-        gate.process_frame(encode_frame(bgr), last_vlm_t_mono=1.0, t_mono=1.0)
+        gate.process_frame(encode_frame(bgr), last_trigger_t_mono=1.0, t_mono=1.0)
 
         pixel = detector.last_image.numpy_view()[10, 10]
         self.assertGreater(int(pixel[0]), 240)
@@ -95,7 +95,7 @@ class PoseGateTests(unittest.TestCase):
         for index in range(61):
             gate.process_frame(
                 jpeg,
-                last_vlm_t_mono=float(index),
+                last_trigger_t_mono=float(index),
                 t_mono=float(index),
             )
 
@@ -110,13 +110,13 @@ class PoseGateTests(unittest.TestCase):
         oversized = encode_frame(np.zeros((4100, 4100, 3), dtype=np.uint8))
 
         with self.assertRaisesRegex(ValueError, "exceed the processing limit"):
-            gate.process_frame(oversized, last_vlm_t_mono=None)
+            gate.process_frame(oversized, last_trigger_t_mono=None)
         self.assertIsNone(detector.last_image)
 
     def test_invalid_jpeg_is_reported(self):
         gate = PoseGate(landmarker=FixedLandmarker([]))
         with self.assertRaisesRegex(ValueError, "decode JPEG"):
-            gate.process_frame(b"not a jpeg", last_vlm_t_mono=None)
+            gate.process_frame(b"not a jpeg", last_trigger_t_mono=None)
 
 
 if __name__ == "__main__":
