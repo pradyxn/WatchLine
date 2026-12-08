@@ -145,7 +145,7 @@ class MultiProviderVLMAnalyzer:
                     "messages": [{"role": "user", "content": content}],
                     "response_format": {"type": "json_object"},
                     "temperature": 0.1,
-                    "max_completion_tokens": 900,
+                    "max_completion_tokens": 500,
                 },
             )
             response.raise_for_status()
@@ -176,7 +176,7 @@ class MultiProviderVLMAnalyzer:
                     "messages": [{"role": "user", "content": content}],
                     "response_format": {"type": "json_object"},
                     "temperature": 0.1,
-                    "max_tokens": 900,
+                    "max_tokens": 500,
                 },
             )
             response.raise_for_status()
