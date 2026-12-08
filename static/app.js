@@ -1086,44 +1086,38 @@ import {
     });
   }
 
+  btnVoiceOkay.addEventListener("click", () => submitVoiceIntent("I'm okay"));
+  btnVoiceHelp.addEventListener("click", () => submitVoiceIntent("I'm not okay"));
+  btnVoiceDispatch.addEventListener("click", () => submitVoiceIntent("Call emergency services"));
+
   btnSimFall.addEventListener("click", () => {
     isSimulatedMode = true;
-    modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
-    connectWebSocket();
-    const sendSim = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "simulate_fall" }));
-      }
-    };
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendSim();
-    } else if (ws) {
-      ws.addEventListener("open", sendSim, { once: true });
-    }
+    modeStatusEl.textContent = "SIMULATION REQUESTED…";
+    voiceResponseStatusEl.textContent = "CONNECTING TO WATCHLINE SERVER…";
+    sendServerCommand("simulate_fall");
   });
 
   btnReset.addEventListener("click", () => {
     stopAllVoice();
     hasNarrative = false;
     isSimulatedMode = false;
-    modeStatusEl.textContent = running ? "LIVE CAMERA · LOCAL VISION" : "LOCAL · IDLE";
+    voiceSessionActive = false;
+    voiceResponseControlsEl.hidden = true;
+    modeStatusEl.textContent = "RESET REQUESTED…";
     escalationState = "MONITORING";
     alertActive = false;
-    narrativeTextEl.textContent = running ? "REVIEWING FOOTAGE..." : "AWAITING CAMERA STREAM...";
+    narrativeTextEl.textContent = running ? "RESETTING MONITORING SESSION…" : "RESETTING SESSION…";
     narrativeTextEl.classList.add("is-muted");
     metricTimeEl.textContent = "000 S";
     metricFramesEl.textContent = "0000";
     metricCostEl.textContent = "$0.000000";
-    footerTextEl.textContent = "SYSTEM RESET / 0 MS";
+    footerTextEl.textContent = "RESET REQUESTED / WAITING FOR SERVER";
 
     currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
     hasScoreResult = false;
     scoreSource = "unavailable";
     renderBars();
-
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "reset" }));
-    }
+    sendServerCommand("reset");
   });
 
   initBarRows();
