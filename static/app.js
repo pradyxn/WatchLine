@@ -383,7 +383,7 @@ import {
       whisperStopTimer = setTimeout(() => {
         whisperStopTimer = null;
         if (recorder.state !== "inactive") recorder.stop();
-      }, Math.min(4000, remaining));
+      }, Math.min(2500, remaining));
     } catch (error) {
       const name = error && error.name ? error.name : "WhisperCaptureError";
       setVoiceDiagnostics({ stt_status: "Whisper microphone capture failed", last_recognition_error: name });
@@ -449,11 +449,12 @@ import {
     listenDeadlineAt = existingDeadlineAt || Date.now() + durationMs;
     listenTimeoutId = setTimeout(() => {
       listenTimeoutId = null;
+      const transcriptAlreadyHandled = voiceHandled;
       voiceHandled = true;
       stopRecognition();
       stopWhisperCapture();
       setVoiceDiagnostics({
-        stt_status: voiceHandled
+        stt_status: transcriptAlreadyHandled
           ? "final transcript sent; server response pending"
           : "timed out without final transcript",
       });
