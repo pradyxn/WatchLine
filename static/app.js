@@ -607,7 +607,43 @@ import {
         return;
       }
 
-      if (msg.type === "telemetry_tick") {
+      if (msg.type === "action_ack") {
+        const timerId = msg.request_id ? pendingActionTimers.get(msg.request_id) : null;
+        if (timerId) {
+          clearTimeout(timerId);
+          pendingActionTimers.delete(msg.request_id);
+        }
+        if (!msg.ok) {
+          const message = msg.error || `SERVER REJECTED ${String(msg.action || "ACTION").toUpperCase()}.`;
+          modeStatusEl.textContent = "ACTION FAILED";
+          voiceResponseStatusEl.textContent = message;
+          showCaption(message);
+        } else if (msg.action === "simulate_fall") {
+          modeStatusEl.textContent = "SIMULATION · NO EXTERNAL ALERTS";
+          voiceResponseStatusEl.textContent = "SIMULATED FALL RECEIVED. RESPOND BY SPEAKING OR USING THE RESPONSE BUTTONS.";
+        } else if (msg.action === "reset") {
+          voiceSessionActive = false;
+          voiceResponseControlsEl.hidden = true;
+          modeStatusEl.textContent = running ? "LIVE CAMERA · LOCAL VISION" : "LOCAL · IDLE";
+          voiceResponseStatusEl.textContent = "READY";
+        } else if (msg.action === "voice_result") {
+          if (msg.result === "UNRECOGNIZED") {
+            voiceResponseStatusEl.textContent = "I DID NOT RECOGNISE THAT RESPONSE. SAY I'M OKAY OR I NEED HELP.";
+            showCaption("PLEASE SAY I'M OKAY, I'M NOT OKAY, OR CALL EMERGENCY SERVICES.");
+          } else if (msg.result === "HELP_CONFIRMATION" || msg.result === "HELP_CONFIRMATION_REQUIRED") {
+            voiceResponseStatusEl.textContent = "HELP REQUEST RECEIVED. CONFIRM WHETHER TO ALERT FAMILY OR EMERGENCY SERVICES.";
+          } else if (msg.result === "DIRECT_DISPATCH") {
+            voiceResponseStatusEl.textContent = msg.simulated
+              ? "SIMULATED DISPATCH ONLY · NO EXTERNAL ALERT SENT."
+              : "EMERGENCY ACTION REQUESTED. CHECK DELIVERY STATUS.";
+          } else if (msg.result === "AFFIRMATIVE") {
+            voiceResponseControlsEl.hidden = true;
+            voiceResponseStatusEl.textContent = "RESPONSE RECEIVED · MONITORING RESUMED.";
+          }
+        } else if (msg.action === "voice_timeout") {
+          voiceResponseStatusEl.textContent = "NO RESPONSE RECEIVED · WATCHLINE UPDATED THE ESCALATION STATE.";
+        }
+      } else if (msg.type === "telemetry_tick") {
         metricTimeEl.textContent = formatTime(msg.elapsed_sec);
         metricFramesEl.textContent = formatFrames(msg.frames);
         metricCostEl.textContent = formatCost(msg.cost_usd, msg.cost_uncertain);
@@ -692,6 +728,15 @@ import {
         }
         escalationState = msg.state || "MONITORING";
         alertActive = Boolean(msg.alert_active);
+        voiceSessionActive =
+          alertActive &&
+          [ "VOICE_CHECK_1", "VOICE_ESCALATION" ].includes(escalationState);
+        voiceResponseControlsEl.hidden = !voiceSessionActive;
+        if (voiceSessionActive) {
+          voiceResponseStatusEl.textContent = SpeechRecognitionCtor
+            ? "LISTENING WILL START AFTER THE PROMPT. YOU CAN ALSO USE THESE RESPONSE BUTTONS."
+            : "SPEECH RECOGNITION IS UNAVAILABLE. USE A RESPONSE BUTTON BELOW.";
+        }
         renderBars();
 
         if (msg.speak_text) {
