@@ -5,7 +5,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-from backend.pose_gate import PoseGate, PoseMetrics, TRIGGER_NO_CHANGE
+from backend.pose_gate import PoseGate, PoseMetrics, TRIGGER_HEARTBEAT, TRIGGER_NO_CHANGE
 
 
 class FixedLandmarker:
@@ -101,7 +101,7 @@ class PoseGateTests(unittest.TestCase):
             now_mono=21.1,
             last_trigger_t_mono=1.0,
         )
-        self.assertNotEqual(trigger, TRIGGER_NO_CHANGE)
+        self.assertEqual(trigger, TRIGGER_HEARTBEAT)
 
     def test_visible_person_heartbeat_uses_ten_second_interval(self):
         gate = PoseGate(landmarker=FixedLandmarker([]))
@@ -131,7 +131,7 @@ class PoseGateTests(unittest.TestCase):
             now_mono=11.1,
             last_trigger_t_mono=1.0,
         )
-        self.assertNotEqual(trigger, TRIGGER_NO_CHANGE)
+        self.assertEqual(trigger, TRIGGER_HEARTBEAT)
 
     def test_bgr_frame_is_converted_to_rgb_before_tasks_inference(self):
         detector = FixedLandmarker([])
