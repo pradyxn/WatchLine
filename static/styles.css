@@ -108,6 +108,63 @@ body {
   pointer-events: none;
 }
 
+.voice-response-panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 12;
+  width: min(520px, calc(100% - 32px));
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.92);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+.voice-response-panel[hidden] {
+  display: none;
+}
+
+.voice-response-status {
+  margin-bottom: 8px;
+  color: #e6e6e6;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.voice-response-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.voice-response-actions .pill-btn {
+  min-height: 34px;
+  font-size: 10px;
+}
+
+.voice-response-actions .pill-btn.is-danger {
+  border-color: rgba(220, 55, 55, 0.8);
+  color: #ffaaaa;
+}
+
+.voice-response-actions .pill-btn.is-danger:hover {
+  background: rgba(130, 20, 20, 0.65);
+}
+
+@media (max-width: 760px) {
+  .voice-response-panel {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+  }
+  .voice-response-actions .pill-btn {
+    flex: 1 1 110px;
+    font-size: 9px;
+  }
+}
+
 .diagnostics-panel {
   position: absolute;
   top: 14px;
