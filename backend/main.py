@@ -161,6 +161,11 @@ async def health() -> dict:
         "mediapipe_error": pose_runtime_error,
         "model_ready": pose_runtime_ready,
         "gemini_status": (
+            "CONFIGURED_NOT_TESTED" if gemini_configured
+            else "DISABLED" if not settings.gemini_enabled
+            else "UNCONFIGURED"
+        ),
+        "ai_provider_status": (
             "PROVIDERS_CONFIGURED" if configured_providers
             else "NO_FREE_PROVIDER_CONFIGURED"
         ),
@@ -217,6 +222,8 @@ class MonitorSession:
         self._gemini_retry_after_mono: float = 0.0
         self.gemini_status = (
             "IDLE" if self.vlm_analyzer.available_providers
+            else "DISABLED" if not self.settings.gemini_enabled
+            else "UNCONFIGURED" if not is_real_gemini_key(self.settings.gemini_api_key)
             else "NO_FREE_PROVIDER_CONFIGURED"
         )
 
@@ -332,7 +339,11 @@ class MonitorSession:
             return
 
         if not self.vlm_analyzer.available_providers:
-            self.gemini_status = "NO_FREE_PROVIDER_CONFIGURED"
+            self.gemini_status = (
+                "DISABLED" if not self.settings.gemini_enabled
+                else "UNCONFIGURED" if not is_real_gemini_key(self.settings.gemini_api_key)
+                else "NO_FREE_PROVIDER_CONFIGURED"
+            )
             return
 
         if not self.pose_gate.buffer:
@@ -581,6 +592,8 @@ class MonitorSession:
         self.last_evidence_needs_review = False
         self.gemini_status = (
             "IDLE" if self.vlm_analyzer.available_providers
+            else "DISABLED" if not self.settings.gemini_enabled
+            else "UNCONFIGURED" if not is_real_gemini_key(self.settings.gemini_api_key)
             else "NO_FREE_PROVIDER_CONFIGURED"
         )
         self.gemini_last_error = None
