@@ -10,7 +10,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 import cv2
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import RequestResponseEndpoint
@@ -94,6 +94,46 @@ async def disable_frontend_asset_caching(
 async def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
+
+@app.post("/api/transcribe")
+async def transcribe_voice_checkin(file: UploadFile = File(...)) -> dict:
+    """Optional Groq Whisper fallback; only enabled with explicit free-tier confirmation."""
+    settings = get_settings()
+    if not (settings.groq_free_tier_only and settings.groq_api_key.strip()):
+        raise HTTPException(status_code=503, detail="Groq Whisper is not configured in free-tier-only mode.")
+    allowed_types = {"audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/flac"}
+    content_type = (file.content_type or "").split(";", 1)[0].lower()
+    if content_type not in allowed_types:
+        raise HTTPException(status_code=415, detail="Unsupported audio format.")
+    audio_bytes = await file.read(25 * 1024 * 1024 + 1)
+    if not audio_bytes or len(audio_bytes) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Audio must be between 1 byte and 25 MB.")
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                data={
+                    "model": "whisper-large-v3-turbo",
+                    "language": "en",
+                    "response_format": "json",
+                    "temperature": "0",
+                    "prompt": "WatchLine fall safety check-in. Common phrases: I am okay, I am good, I am fine, I am alright, I am not okay, I am hurt, I fell, I need help, help me, call my family, alert my emergency contact, call emergency services.",
+                },
+                files={"file": (file.filename or "voice-checkin.webm", audio_bytes, content_type)},
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status == 429:
+            raise HTTPException(status_code=429, detail="Groq Whisper free-tier limit reached.") from exc
+        raise HTTPException(status_code=502, detail=f"Groq Whisper returned HTTP {status}.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Groq Whisper is temporarily unavailable.") from exc
+    finally:
+        await file.close()
+    return {"transcript": str(payload.get("text") or "").strip(), "provider": "GROQ", "model": "whisper-large-v3-turbo"}
 
 @app.get("/health")
 async def health() -> dict:
