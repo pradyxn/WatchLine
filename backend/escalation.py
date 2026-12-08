@@ -279,7 +279,7 @@ class EscalationManager:
             await self._enter_dispatched()
             return "DIRECT_DISPATCH"
 
-        if HELP_NEEDED_RE.search(text) or re.search(r"\\bhelp\\b", text, re.IGNORECASE):
+        if HELP_NEEDED_RE.search(text):
             if self.state == STATE_VOICE_CHECK_1:
                 await self._enter_voice_escalation()
                 return "HELP_CONFIRMATION"
