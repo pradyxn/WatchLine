@@ -9,3 +9,4 @@ pydantic-settings==2.7.1
 mediapipe==0.10.20
 google-genai==3.7.0
 httpx==0.28.1
+python-multipart==0.0.20
