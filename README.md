@@ -2,7 +2,7 @@
 
 WatchLine is a **local assistive prototype**, not a certified medical device or emergency-response system. It can miss falls and can produce false alerts. Do not rely on it as the sole way to request help.
 
-The application combines a local MediaPipe Tasks PoseLandmarker motion gate, optional Gemini 3.8 Flash temporal image analysis with structured output, and a browser-based half-duplex voice/escalation flow. Camera frames are processed locally by default. Frames are only sent to Google when Gemini is deliberately enabled with a valid API key; alert snapshots are sent to external destinations only when those destinations are configured and a user or timeout escalation path reaches dispatch.
+The application combines a local MediaPipe Tasks PoseLandmarker motion gate, a free-tier-only multimodal vision router (Groq Qwen Vision → Cloudflare Workers AI → Gemini), and a browser-based half-duplex voice/escalation flow. Camera frames are processed locally by default and are sent only to an explicitly enabled provider. Provider failover is sequential, rate-limited, and uses three temporally spaced frames for providers with a three-image limit. Paid OpenAI API inference is intentionally not configured. Alert snapshots are sent to external destinations only when those destinations are configured and a user or timeout escalation path reaches dispatch.
 
 ## Requirements
 
@@ -22,11 +22,11 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Edit `.env` only when you intentionally want to enable optional integrations. Gemini is disabled by default for local development. Set `GEMINI_ENABLED=true` and provide a real `GEMINI_API_KEY`; example/placeholder key values are rejected. Webhook and Twilio destinations are optional. Never commit `.env`.
+Edit `.env` only when you intentionally enable optional integrations. To use Groq as the primary vision provider, create a free Groq account and set `GROQ_API_KEY` plus `GROQ_FREE_TIER_ONLY=true`. To add Cloudflare as the second provider, use a Cloudflare Workers **Free** account, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_FREE_TIER_ONLY=true`. Keep `GEMINI_FREE_TIER_ONLY=true`; Gemini is the final fallback and requires `GEMINI_ENABLED=true` plus a real `GEMINI_API_KEY`. Set `AI_PROVIDER_ORDER=groq,cloudflare,gemini`. Do not upgrade Groq to Developer or Cloudflare Workers to Paid: those plans can bill usage. The boolean `*_FREE_TIER_ONLY` flags are explicit operator confirmations, not billing-enforcement APIs. OpenAI API inference is excluded to maintain the no-spend requirement. Webhook and Twilio destinations are optional and can incur charges if configured. Never commit `.env`.
 
-The eight dashboard percentages are Gemini's eight-class model scores, not direct MediaPipe probabilities. Before the first valid Gemini result, the rows show `—%` (unavailable), not fake zero-confidence values. After a successful structured Gemini response, the eight scores are validated to sum to 100%, ranked, and displayed. Simulation scores are clearly labelled as simulated.
+The eight dashboard percentages are Gemini's eight-class model scores, not direct MediaPipe probabilities. Before the first valid Gemini result, the rows show `—%` (unavailable), not fake zero-confidence values. After a successful structured response from any configured vision provider, the eight scores are validated to sum to 100%, ranked, and displayed. Simulation scores are clearly labelled as simulated. If no provider returns a valid response, the rows remain unavailable rather than showing fabricated zero scores.
 
-For the Vercel deployment, `GEMINI_ENABLED=true` is already set in Production and Preview. Add a valid `GEMINI_API_KEY` as an **encrypted** Vercel environment variable for both targets under Project Settings → Environment Variables, then redeploy. Do not put the key in Git, a browser variable, screenshots, or chat. Until the key exists, /health reports `UNCONFIGURED` and real activity percentages remain unavailable. A configured key is not considered verified until a real Gemini request succeeds.
+For Vercel, configure provider credentials as encrypted environment variables for the intended deployment targets, then redeploy. Set the `*_FREE_TIER_ONLY` confirmation flags only after checking each provider account remains on its free plan. Do not put keys in Git, browser variables, screenshots, or chat. `/health` lists only providers whose keys and free-tier confirmation flags are present. A configured provider is not considered verified until a real request succeeds.
 
 ## Run locally
 
@@ -60,7 +60,7 @@ Configure optional integrations as Vercel environment variables rather than comm
 ## Privacy and safety
 
 - Video is not persisted to disk and no analytics upload is configured.
-- Optional Gemini analysis sends sampled frames to Google; keep it disabled unless this is understood and configured deliberately.
+- Optional vision analysis sends sampled camera frames to the selected third-party provider (Groq, Cloudflare, or Google); enable only providers whose data-use terms you accept. Free-tier use does not mean the provider does not receive the images.
 - Webhook/Twilio delivery is opt-in and can fail. The dashboard reports provider acceptance rather than claiming delivery to a recipient.
 - Use simulation to test the interface. Simulation never calls external alert providers.
 - The model outputs activity estimates, not calibrated medical probabilities. Validate on representative data before any real-world use.
