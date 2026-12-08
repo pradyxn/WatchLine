@@ -34,14 +34,14 @@ HELP_NEEDED_RE = re.compile(
     r"not\s+(?:okay|ok|fine|alright)|"
     r"i\s+fell|i\s+need\s+help|need\s+help|help\s+me|"
     r"i'?m\s+(?:hurt|injured)|i\s+am\s+(?:hurt|injured)|"
-    r"need\s+assistance)\b",
+    r"need\s+assistance|help)\b",
     re.IGNORECASE,
 )
 
 DIRECT_DISPATCH_RE = re.compile(
     r"\b(911|112|emergency|call\s+(?:an?\s+)?ambulance|"
     r"call\s+(?:emergency\s+services|my\s+family)|"
-    r"(?:alert|notify|contact)\s+(?:my\s+)?(?:family|emergency\s+contact)|"
+    r"(?:alert|notify|contact)\s+(?:my\s+)?(?:family|emergency\s+contact|emergency\s+services)|"
     r"send\s+(?:an?\s+)?(?:emergency\s+)?alert)\b",
     re.IGNORECASE,
 )
