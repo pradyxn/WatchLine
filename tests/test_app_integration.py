@@ -35,6 +35,10 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 self.assertIn("hasScoreResult", javascript)
                 self.assertIn("—% ", javascript)
                 self.assertIn("isValidActivityScores", javascript)
+                self.assertIn("voiceSessionActive", javascript)
+                self.assertIn("sendServerCommand", javascript)
+                self.assertIn('id="btnVoiceHelp"', homepage.text)
+                self.assertIn('id="btnVoiceOkay"', homepage.text)
 
                 model_path = Path("models/pose_landmarker_lite.task")
                 self.assertTrue(model_path.is_file())
@@ -100,12 +104,33 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     self.assertEqual(escalation["type"], "escalation_update")
                     self.assertTrue(escalation["simulated"])
                     self.assertEqual(escalation["state"], "VOICE_CHECK_1")
-                    # Each escalation event is followed by a telemetry tick.
+                    # Every command is acknowledged after its state transition.
                     followup_telemetry = websocket.receive_json()
                     self.assertEqual(followup_telemetry["type"], "telemetry_tick")
+                    simulation_ack = websocket.receive_json()
+                    self.assertEqual(simulation_ack["type"], "action_ack")
+                    self.assertEqual(simulation_ack["action"], "simulate_fall")
+                    self.assertTrue(simulation_ack["ok"])
 
                     websocket.send_json({
                         "type": "voice_result",
+                        "request_id": "test-not-okay",
+                        "transcript": "I'm not okay",
+                        "is_final": True,
+                    })
+                    confirmation = websocket.receive_json()
+                    self.assertEqual(confirmation["type"], "escalation_update")
+                    self.assertEqual(confirmation["state"], "VOICE_ESCALATION")
+                    self.assertTrue(confirmation["simulated"])
+                    self.assertEqual(websocket.receive_json()["type"], "telemetry_tick")
+                    help_ack = websocket.receive_json()
+                    self.assertEqual(help_ack["type"], "action_ack")
+                    self.assertEqual(help_ack["request_id"], "test-not-okay")
+                    self.assertEqual(help_ack["result"], "HELP_CONFIRMATION")
+
+                    websocket.send_json({
+                        "type": "voice_result",
+                        "request_id": "test-okay",
                         "transcript": "I'm okay",
                         "is_final": True,
                     })
@@ -113,6 +138,20 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     self.assertEqual(recovered["type"], "escalation_update")
                     self.assertEqual(recovered["state"], "MONITORING")
                     self.assertFalse(recovered["alert_active"])
+                    self.assertEqual(websocket.receive_json()["type"], "telemetry_tick")
+                    okay_ack = websocket.receive_json()
+                    self.assertEqual(okay_ack["type"], "action_ack")
+                    self.assertEqual(okay_ack["result"], "AFFIRMATIVE")
+
+                    websocket.send_json({"type": "reset", "request_id": "test-reset"})
+                    reset_event = websocket.receive_json()
+                    self.assertEqual(reset_event["type"], "escalation_update")
+                    self.assertEqual(reset_event["state"], "MONITORING")
+                    self.assertEqual(websocket.receive_json()["type"], "telemetry_tick")
+                    reset_ack = websocket.receive_json()
+                    self.assertEqual(reset_ack["type"], "action_ack")
+                    self.assertEqual(reset_ack["request_id"], "test-reset")
+                    self.assertTrue(reset_ack["ok"])
 
 
 if __name__ == "__main__":
