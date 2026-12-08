@@ -219,7 +219,7 @@ def _provider_prompt(trigger_label: str) -> str:
         "You receive 8 sequential video frames spanning up to 15 seconds",
         "You receive 3 chronologically spaced video frames sampled from a buffer spanning up to 15 seconds",
     )
-    return (prompt + f"\\nSTAGE 1 TRIGGER: {trigger_label}. "
+    return (prompt + f"\nSTAGE 1 TRIGGER: {trigger_label}. "
         "Return exactly one JSON object with keys: narrative_summary (string), "
         "lowering_speed_category (string), lowering_duration_sec (number), "
         "body_support_context (string), scores (object containing numeric sitting, standing, "
