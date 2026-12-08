@@ -208,7 +208,7 @@ def _cooldown_seconds(provider: str, status: Optional[int], exc: Exception) -> f
         except (TypeError, ValueError):
             pass
         # Gemini free-tier exhaustion is commonly a daily quota; avoid hammering it.
-        return 6 * 60 * 60 if provider == "GEMINI" else 5 * 60
+        return 6 * 60 * 60 if provider in {"GEMINI", "CLOUDFLARE"} else 5 * 60
     if status in (401, 403):
         return 24 * 60 * 60
     return 90.0
@@ -252,7 +252,7 @@ def _to_result(text: str, usage: Optional[dict], provider: str, duration_ms: int
         body_support_context=parsed.body_support_context,
         # These providers are activated only in explicitly confirmed free-tier mode.
         call_cost_usd=0.0,
-        cost_uncertain=True,
+        cost_uncertain=False,
         request_duration_ms=max(1, duration_ms),
         input_tokens=int(input_tokens) if input_tokens is not None else None,
         output_tokens=int(output_tokens) if output_tokens is not None else None,
