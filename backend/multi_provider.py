@@ -90,7 +90,7 @@ class MultiProviderVLMAnalyzer:
                     model = CLOUDFLARE_MODEL
                 else:
                     result = await self.gemini.analyze_buffer(buffer_frames, trigger_label)
-                    result = replace(result, call_cost_usd=0.0, cost_uncertain=False)
+                    result = replace(result, call_cost_usd=0.0, cost_uncertain=True)
                     model = self.settings.gemini_model
 
                 self.last_provider = provider
@@ -252,7 +252,7 @@ def _to_result(text: str, usage: Optional[dict], provider: str, duration_ms: int
         body_support_context=parsed.body_support_context,
         # These providers are activated only in explicitly confirmed free-tier mode.
         call_cost_usd=0.0,
-        cost_uncertain=False,
+        cost_uncertain=True,
         request_duration_ms=max(1, duration_ms),
         input_tokens=int(input_tokens) if input_tokens is not None else None,
         output_tokens=int(output_tokens) if output_tokens is not None else None,
