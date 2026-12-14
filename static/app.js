@@ -269,6 +269,8 @@ import {
   let whisperRecorder = null;
   let whisperStream = null;
   let whisperChunks = [];
+  let whisperFallbackAttempted = false;
+  let whisperDeadlineExtended = false;
   let whisperStopTimer = null;
   let listenAttemptId = 0;
   let listenTimeoutId = null;
@@ -318,9 +320,17 @@ import {
   }
 
   async function startWhisperFallback(attemptId) {
-    if (whisperRecorder && whisperRecorder.state !== "inactive") return;
-    if (listenTimeoutId) {
+    if (
+      attemptId !== listenAttemptId ||
+      !voiceSessionActive ||
+      voiceHandled ||
+      whisperFallbackAttempted ||
+      (whisperRecorder && whisperRecorder.state !== "inactive")
+    ) return;
+    whisperFallbackAttempted = true;
+    if (listenTimeoutId && !whisperDeadlineExtended) {
       listenDeadlineAt = Math.max(listenDeadlineAt, Date.now()) + 6000;
+      whisperDeadlineExtended = true;
       scheduleVoiceTimeout();
     }
     if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
@@ -445,22 +455,15 @@ import {
 
   function scheduleVoiceTimeout() {
     if (listenTimeoutId) clearTimeout(listenTimeoutId);
-    scheduleVoiceTimeout();
-  }
-
-  function startListening(listenSec, existingDeadlineAt = null) {
-    stopListening();
-    const attemptId = listenAttemptId;
-    voiceHandled = false;
-    if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
-      setVoiceDiagnostics({ stt_status: "voice session is not connected" });
-      return;
-    }
-
-    const durationMs = Math.max(1000, Number(listenSec) * 1000);
-    listenDeadlineAt = existingDeadlineAt || Date.now() + durationMs;
     listenTimeoutId = setTimeout(() => {
       listenTimeoutId = null;
+      if (!voiceHandled && !whisperFallbackAttempted && voiceSessionActive) {
+        listenDeadlineAt = Date.now() + 10000;
+        whisperDeadlineExtended = true;
+        scheduleVoiceTimeout();
+        startWhisperFallback(listenAttemptId);
+        return;
+      }
       const transcriptAlreadyHandled = voiceHandled;
       voiceHandled = true;
       stopRecognition();
@@ -472,6 +475,22 @@ import {
       });
       if (voiceSessionActive) sendServerCommand("voice_timeout");
     }, Math.max(0, listenDeadlineAt - Date.now()));
+  }
+
+  function startListening(listenSec, existingDeadlineAt = null) {
+    stopListening();
+    const attemptId = listenAttemptId;
+    voiceHandled = false;
+    whisperFallbackAttempted = false;
+    whisperDeadlineExtended = false;
+    if (!voiceSessionActive || !ws || ws.readyState !== WebSocket.OPEN) {
+      setVoiceDiagnostics({ stt_status: "voice session is not connected" });
+      return;
+    }
+
+    const durationMs = Math.max(1000, Number(listenSec) * 1000);
+    listenDeadlineAt = existingDeadlineAt || Date.now() + durationMs;
+    scheduleVoiceTimeout();
 
     if (!browserSpeechRecognitionUsable) {
       setVoiceDiagnostics({

@@ -1,5 +1,7 @@
 import base64
+import re
 import unittest
+from pathlib import Path
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -96,6 +98,19 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     files={"file": ("voice-checkin.webm", b"test audio", "audio/webm")},
                 )
         self.assertEqual(response.status_code, 503)
+
+    def test_voice_timeout_scheduler_is_not_recursive_and_has_fallback(self):
+        source = Path("static/app.js").read_text(encoding="utf-8")
+        match = re.search(
+            r"function scheduleVoiceTimeout\(\) \{(?P<body>.*?)\n  \}",
+            source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        body = match.group("body")
+        self.assertIn("setTimeout", body)
+        self.assertIn("startWhisperFallback", body)
+        self.assertNotRegex(body, r"^\s*scheduleVoiceTimeout\(\);\s*$")
 
     def test_websocket_invalid_frame_simulation_and_disconnect(self):
         safe_settings = Settings(_env_file=None, gemini_enabled=False)
