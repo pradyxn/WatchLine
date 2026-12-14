@@ -6,8 +6,16 @@ set -euo pipefail
 # that wheel with the equivalent headless build after the normal install.
 
 python -m pip install --no-cache-dir -r requirements.txt
-python -m pip uninstall -y opencv-contrib-python
-python -m pip install --no-cache-dir --no-deps opencv-contrib-python-headless==4.10.0.84
+
+# Remove every OpenCV wheel variant first. A plain uninstall can delete shared
+# cv2 files, so the headless wheel is then force-reinstalled and verified.
+python -m pip uninstall -y \
+  opencv-contrib-python \
+  opencv-contrib-python-headless \
+  opencv-python \
+  opencv-python-headless
+python -m pip install --no-cache-dir --force-reinstall --no-deps \
+  opencv-contrib-python-headless==4.10.0.84
 
 python - <<'PY'
 import cv2
