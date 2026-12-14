@@ -320,7 +320,7 @@ import {
   async function startWhisperFallback(attemptId) {
     if (whisperRecorder && whisperRecorder.state !== "inactive") return;
     if (listenTimeoutId) {
-      listenDeadlineAt = Math.max(listenDeadlineAt, Date.now() + 6000);
+      listenDeadlineAt = Math.max(listenDeadlineAt, Date.now()) + 6000;
       scheduleVoiceTimeout();
     }
     if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
