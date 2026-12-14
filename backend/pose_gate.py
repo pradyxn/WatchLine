@@ -23,6 +23,8 @@ LEFT_SHOULDER_IDX = 11
 RIGHT_SHOULDER_IDX = 12
 LEFT_HIP_IDX = 23
 RIGHT_HIP_IDX = 24
+LEFT_KNEE_IDX = 25
+RIGHT_KNEE_IDX = 26
 LEFT_ANKLE_IDX = 27
 RIGHT_ANKLE_IDX = 28
 
@@ -64,6 +66,9 @@ class PoseMetrics:
     pose_count: int = 0
     frame_width: int = 0
     frame_height: int = 0
+    hip_angle_deg: Optional[float] = None
+    knee_angle_deg: Optional[float] = None
+    lower_body_visible: bool = False
 
 
 @dataclass
@@ -83,6 +88,17 @@ class Stage1Result:
     bypass_cooldown: bool
     should_call_vlm: bool
     footer_text: str
+
+
+def _joint_angle(a, b, c) -> Optional[float]:
+    """Return the interior angle ABC in degrees for normalized 2-D points."""
+    ba = (float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
+    bc = (float(c[0]) - float(b[0]), float(c[1]) - float(b[1]))
+    denominator = math.hypot(*ba) * math.hypot(*bc)
+    if denominator <= 1e-8:
+        return None
+    cosine = (ba[0] * bc[0] + ba[1] * bc[1]) / denominator
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
 
 
 def ensure_pose_model(models_dir: Path, filename: str, url: str) -> Path:
@@ -371,6 +387,36 @@ class PoseGate:
             dt = max(now_mono - self._prev_t_mono, 0.01)
             hip_vy = (hip_mid_y - self._prev_hip_mid_y) / dt
 
+        hip_angles = []
+        knee_angles = []
+        for shoulder_idx, hip_idx, knee_idx, ankle_idx in (
+            (LEFT_SHOULDER_IDX, LEFT_HIP_IDX, LEFT_KNEE_IDX, LEFT_ANKLE_IDX),
+            (RIGHT_SHOULDER_IDX, RIGHT_HIP_IDX, RIGHT_KNEE_IDX, RIGHT_ANKLE_IDX),
+        ):
+            if all(visible(index) for index in (shoulder_idx, hip_idx, knee_idx, ankle_idx)):
+                shoulder = landmarks[shoulder_idx]
+                hip = landmarks[hip_idx]
+                knee = landmarks[knee_idx]
+                ankle = landmarks[ankle_idx]
+                hip_angle = _joint_angle(
+                    (shoulder.x, shoulder.y),
+                    (hip.x, hip.y),
+                    (knee.x, knee.y),
+                )
+                knee_angle = _joint_angle(
+                    (hip.x, hip.y),
+                    (knee.x, knee.y),
+                    (ankle.x, ankle.y),
+                )
+                if hip_angle is not None:
+                    hip_angles.append(hip_angle)
+                if knee_angle is not None:
+                    knee_angles.append(knee_angle)
+
+        hip_angle_deg = sum(hip_angles) / len(hip_angles) if hip_angles else None
+        knee_angle_deg = sum(knee_angles) / len(knee_angles) if knee_angles else None
+        lower_body_visible = bool(hip_angles and knee_angles)
+
         return PoseMetrics(
             person_present=True,
             visible_core_count=visible_core_count,
@@ -384,6 +430,9 @@ class PoseGate:
             pose_count=pose_count,
             frame_width=frame_width,
             frame_height=frame_height,
+            hip_angle_deg=hip_angle_deg,
+            knee_angle_deg=knee_angle_deg,
+            lower_body_visible=lower_body_visible,
         )
 
     def _classify_trigger(

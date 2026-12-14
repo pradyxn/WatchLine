@@ -841,14 +841,47 @@ import {
             !alertActive &&
             ["DISABLED", "UNCONFIGURED", "NO_FREE_PROVIDER_CONFIGURED"].includes(serverDiagnostics.gemini?.status)
           ) {
-            hasScoreResult = false;
-            scoreSource = "unavailable";
-            renderBars();
+            if (scoreSource !== "pose heuristic") {
+              hasScoreResult = false;
+              scoreSource = "unavailable";
+              renderBars();
+            }
             narrativeTextEl.textContent =
-              "LOCAL VISION ACTIVE. NO FREE VISION PROVIDER IS CONFIGURED; EIGHT ACTIVITY PERCENTAGES ARE UNAVAILABLE.";
+              "POSE HEURISTIC ACTIVE. NO FREE VISION PROVIDER IS CONFIGURED; LIVE POSE SCORES REMAIN AVAILABLE.";
             narrativeTextEl.classList.remove("is-muted");
           }
           renderDiagnostics();
+        }
+      } else if (msg.type === "activity_result") {
+        if (msg.activity_scores && !isSimulatedMode) {
+          renderBars(msg.activity_scores, "pose heuristic");
+        }
+        if (msg.diagnostics) {
+          serverDiagnostics = serverDiagnostics || {};
+          serverDiagnostics.vision = {
+            ...(serverDiagnostics.vision || {}),
+            ...msg.diagnostics,
+            person_present: msg.person_present === true,
+            pose_detected: msg.pose_detected === true,
+            dominant_activity: msg.dominant_activity || "UNCLEAR / OTHER",
+            classifier_status: msg.classifier_status || "UNAVAILABLE",
+            classification_source: "POSE_HEURISTIC",
+          };
+          renderDiagnostics();
+        }
+        if (!alertActive && !hasNarrative) {
+          if (msg.classifier_status === "PARTIAL_POSE") {
+            narrativeTextEl.textContent =
+              "PERSON DETECTED · FULL BODY NOT VISIBLE. MOVE THE CAMERA BACK TO INCLUDE HIPS, KNEES AND FEET.";
+          } else if (msg.classifier_status === "NO_PERSON") {
+            narrativeTextEl.textContent = "NO PERSON VISIBLE · WAITING FOR A CLEAR POSE.";
+          } else if (msg.dominant_activity === "UNCLEAR / OTHER") {
+            narrativeTextEl.textContent =
+              "PERSON DETECTED · ACTIVITY UNCLEAR. KEEP THE FULL BODY INSIDE THE CAMERA FRAME.";
+          } else {
+            narrativeTextEl.textContent = `POSE HEURISTIC · ${msg.dominant_activity || "UNCLEAR / OTHER"}`;
+          }
+          narrativeTextEl.classList.remove("is-muted");
         }
       } else if (msg.type === "vlm_status") {
         if (msg.status) {
@@ -891,13 +924,10 @@ import {
         if (msg.footer_text) {
           footerTextEl.textContent = msg.footer_text;
         }
-        if (msg.scores) {
-          renderBars(msg.scores, isSimulation ? "simulation" : String(msg.provider || "AI").toLowerCase());
-        } else if (msg.classification_source === "LOCAL_POSE_ONLY") {
-          hasScoreResult = false;
-          scoreSource = "unavailable";
-          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
-          renderBars();
+        if (msg.scores && isSimulation) {
+          renderBars(msg.scores, "simulation");
+        } else if (msg.scores && !hasScoreResult) {
+          renderBars(msg.scores, String(msg.provider || "AI").toLowerCase());
         }
       } else if (msg.type === "diagnostic_error") {
         narrativeTextEl.textContent = `${String(msg.area || "SYSTEM").toUpperCase()} ERROR: ${msg.error}`;

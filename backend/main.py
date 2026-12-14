@@ -20,6 +20,7 @@ from starlette.responses import Response
 from starlette.websockets import WebSocketState
 
 from backend.config import get_settings, is_real_gemini_key
+from backend.activity_classifier import classify_activity
 from backend.escalation import EscalationEvent, EscalationManager
 from backend.pose_gate import (
     TRIGGER_NO_CHANGE,
@@ -522,7 +523,7 @@ class MonitorSession:
                     "footer_text": self._format_footer(),
                 }
             )
-            await self.escalation.on_vlm_result(result.scores_ui, result.narrative)
+            # Cloud vision enriches the narrative; deterministic fall decisions use pose heuristics.
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -619,6 +620,41 @@ class MonitorSession:
         if stage1.trigger_label != TRIGGER_NO_CHANGE:
             self.last_pose_trigger_mono = time.monotonic()
         await self._send_telemetry_tick()
+
+        pose_history = [
+            (frame.t_mono, frame.metrics)
+            for frame in self.pose_gate.get_buffer_snapshot()
+        ]
+        activity = classify_activity(pose_history)
+        await self.send_json(
+            {
+                "type": "activity_result",
+                "person_present": stage1.metrics.person_present,
+                "pose_detected": stage1.metrics.pose_count > 0,
+                "posture": activity.dominant_activity,
+                "dominant_activity": activity.dominant_activity,
+                "activity_scores": activity.scores,
+                "classifier_status": activity.classifier_status,
+                "classification_source": "POSE_HEURISTIC",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "diagnostics": {
+                    "pose_quality": activity.pose_quality,
+                    "visible_core_count": stage1.metrics.visible_core_count,
+                    "lower_body_visible": stage1.metrics.lower_body_visible,
+                    "torso_angle_deg": stage1.metrics.torso_angle_deg,
+                    "hip_angle_deg": stage1.metrics.hip_angle_deg,
+                    "knee_angle_deg": stage1.metrics.knee_angle_deg,
+                    "hip_velocity": stage1.metrics.hip_vy,
+                    "frame_width": stage1.metrics.frame_width,
+                    "frame_height": stage1.metrics.frame_height,
+                },
+            }
+        )
+        if activity.classifier_status == "CLASSIFIED":
+            await self.escalation.on_vlm_result(
+                activity.scores,
+                f"POSE HEURISTIC: {activity.dominant_activity}",
+            )
 
         if stage1.should_call_vlm and stage1.trigger_label != TRIGGER_NO_CHANGE:
             await self._maybe_start_vlm(

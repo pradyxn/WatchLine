@@ -126,6 +126,14 @@ class ApplicationIntegrationTests(unittest.TestCase):
                     telemetry = websocket.receive_json()
                     self.assertEqual(telemetry["type"], "telemetry_tick")
                     self.assertEqual(telemetry["frames"], 1)
+                    activity = websocket.receive_json()
+                    self.assertEqual(activity["type"], "activity_result")
+                    self.assertFalse(activity["person_present"])
+                    self.assertEqual(activity["activity_scores"]["NO PERSON VISIBLE"], 100.0)
+                    self.assertEqual(
+                        sum(activity["activity_scores"].values()),
+                        100.0,
+                    )
                     self.assertEqual(telemetry["diagnostics"]["camera"]["camera_width"], 640)
                     self.assertEqual(telemetry["diagnostics"]["vision"]["frame_width"], 64)
                     self.assertEqual(telemetry["diagnostics"]["vision"]["frame_height"], 48)
