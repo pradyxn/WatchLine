@@ -3,8 +3,11 @@ name: WatchLine CI
 on:
   push:
     branches:
-      - "**"
+      - main
+      - "fix/**"
   pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -12,7 +15,6 @@ permissions:
 
 jobs:
   test:
-    name: Python, MediaPipe, WebSocket, and browser helper tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -24,23 +26,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
 
       - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install uv==0.13.9
-          uv pip install --system -r requirements.txt --override vercel-overrides.txt
+        run: bash scripts/install-headless-linux.sh
 
-      - name: Compile backend and tests
-        run: python -m compileall -q backend tests
+      - name: Compile Python sources
+        run: python -m compileall -q backend tests app.py
 
-      - name: Check Vercel ASGI entrypoint
+      - name: Check the Vercel ASGI entrypoint
         env:
           GEMINI_ENABLED: "false"
         run: |
@@ -51,34 +44,35 @@ jobs:
           print("Vercel FastAPI ASGI entrypoint imports successfully.")
           PY
 
-      - name: Run complete Python test suite
-        env:
-          GEMINI_ENABLED: "false"
+      - name: Run Python test suite
         run: python -m unittest discover -s tests -v
 
-      - name: Check browser JavaScript syntax
-        run: node --check --input-type=module < static/app.js
-
-      - name: Test aspect-preserving camera helper
-        run: node --test tests/test_camera_framing.mjs
-
-      - name: Test activity score validation and ranking
-        run: node --test tests/test_activity_scores.mjs
-
-      - name: Verify model asset
-        run: |
-          test -s models/pose_landmarker_lite.task
-          test "$(stat -c%s models/pose_landmarker_lite.task)" -gt 1000000
-
-      - name: Initialize actual MediaPipe Tasks detector
+      - name: Verify the PoseLandmarker model initializes
         run: |
           python - <<'PY'
           from pathlib import Path
-          from backend.pose_gate import PoseGate
+          from backend.pose_gate import preflight_pose_model
 
           model = Path("models/pose_landmarker_lite.task")
-          detector = PoseGate(model_path=model)
-          assert detector.initialized, "PoseLandmarker failed to initialize"
-          detector.close()
-          print("MediaPipe Tasks PoseLandmarker initialized and closed successfully.")
+          if not preflight_pose_model(model):
+              raise RuntimeError("MediaPipe PoseLandmarker failed to initialize")
+          print("MediaPipe model preflight passed.")
           PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check static/camera-framing.js
+          cp static/app.js "$RUNNER_TEMP/app.mjs"
+          cp static/pose-engine.js "$RUNNER_TEMP/pose-engine.mjs"
+          node --check "$RUNNER_TEMP/app.mjs"
+          node --check "$RUNNER_TEMP/pose-engine.mjs"
+
+      - name: Run frontend tests
+        run: |
+          node --test tests/test_camera_framing.js
+          node --test tests/test_frontend_contract.js
