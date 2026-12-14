@@ -187,11 +187,20 @@ async def transcribe_voice_checkin(file: UploadFile = File(...)) -> dict:
                     response.raise_for_status()
                     payload = response.json()
                     result = payload.get("result", payload) if isinstance(payload, dict) else {}
-                    transcript = (
-                        str(result.get("text") or "").strip()
+                    transcription_info = (
+                        result.get("transcription_info")
                         if isinstance(result, dict)
-                        else ""
+                        else None
                     )
+                    transcription_info = (
+                        transcription_info if isinstance(transcription_info, dict) else {}
+                    )
+                    transcript = str(
+                        (result.get("text") if isinstance(result, dict) else None)
+                        or transcription_info.get("text")
+                        or (payload.get("text") if isinstance(payload, dict) else None)
+                        or ""
+                    ).strip()
                     if transcript:
                         return {
                             "transcript": transcript,

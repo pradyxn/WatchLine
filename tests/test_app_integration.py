@@ -62,7 +62,7 @@ class ApplicationIntegrationTests(unittest.TestCase):
         )
         fake_response = MagicMock()
         fake_response.raise_for_status.return_value = None
-        fake_response.json.return_value = {"result": {"text": "I'm okay"}}
+        fake_response.json.return_value = {"result": {"transcription_info": {"text": "I'm okay"}}}
         fake_client = MagicMock()
         fake_client.post = AsyncMock(return_value=fake_response)
         fake_client.__aenter__ = AsyncMock(return_value=fake_client)
