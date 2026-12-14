@@ -33,5 +33,21 @@ class GeminiConfigurationTests(unittest.TestCase):
         self.assertFalse(settings.gemini_ready)
 
 
+class PrivacyDefaultsTests(unittest.TestCase):
+    def test_default_privacy_mode_is_local_only(self):
+        self.assertEqual(Settings().privacy_mode, "LOCAL_ONLY")
+
+    def test_cloud_mode_can_be_selected_explicitly(self):
+        self.assertEqual(
+            Settings(privacy_mode="CLOUD_ASSISTED").privacy_mode,
+            "CLOUD_ASSISTED",
+        )
+
+    def test_request_timeout_has_a_safe_default(self):
+        settings = Settings()
+        self.assertGreater(settings.gemini_timeout_sec, 0)
+        self.assertGreaterEqual(settings.gemini_max_retries, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

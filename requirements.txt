@@ -1,10 +1,15 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 websockets==14.1
+# MediaPipe requires the GUI wheel by name. Pin it on every platform so pip
+# cannot pick a newer OpenCV that needs NumPy 2.x, then replace it with the
+# headless wheel on Linux (see scripts/install-headless-linux.sh).
 opencv-contrib-python==4.10.0.84
+opencv-contrib-python-headless==4.10.0.84; sys_platform == 'linux'
 numpy==1.26.4
-pydantic==2.10.4
+pydantic==2.12.5
 pydantic-settings==2.7.1
 mediapipe==0.10.20
-google-genai==1.2.0
+google-genai==3.7.0
 httpx==0.28.1
+python-multipart==0.0.20

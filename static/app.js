@@ -1,3 +1,5 @@
+import { createPoseEngine } from "/static/pose-engine.js";
+
 (() => {
   "use strict";
 
@@ -12,46 +14,142 @@
     "NO PERSON VISIBLE",
   ];
 
-  const ROW_STRIDE_PX = 36; // 30px height + 6px vertical gap
-  const FRAME_INTERVAL_MS = 250; // 4.0 FPS
+  const DISPLAY_LABELS = {
+    SITTING: "Sitting",
+    STANDING: "Standing",
+    WALKING: "Walking",
+    "USING AN OBJECT": "Using an object",
+    "LYING / RESTING": "Lying / resting",
+    "POSSIBLE FALL · REVIEW": "Possible fall · review",
+    "UNCLEAR / OTHER": "Unclear / other",
+    "NO PERSON VISIBLE": "No person visible",
+  };
 
-  // DOM Elements
-  const videoEl = document.getElementById("cameraVideo");
-  const canvasEl = document.getElementById("samplerCanvas");
-  const ctx = canvasEl.getContext("2d");
-  const cameraPaneEl = document.getElementById("cameraPane");
-  const cameraStatusEl = document.getElementById("cameraStatus");
-  const cameraSelectEl = document.getElementById("cameraSelect");
-  const fullFrameToggleEl = document.getElementById("fullFrameToggle");
-  const framingGuideToggleEl = document.getElementById("framingGuideToggle");
-  const framingGuideEl = document.getElementById("framingGuide");
+  const CLASS_KIND = {
+    "POSSIBLE FALL · REVIEW": "fall",
+    "UNCLEAR / OTHER": "unclear",
+  };
+
+  const STATE_LABELS = {
+    MONITORING: "Monitoring",
+    FALL_REVIEW: "Fall review",
+    VOICE_CHECK_1: "Voice check",
+    VOICE_ESCALATION: "Escalating",
+    DISPATCHED: "Dispatched",
+    RECOVERED: "Recovered",
+  };
+
+  const FRAME_INTERVAL_MS = 250; // about 4 samples per second
+  const RECONNECT_BASE_MS = 1000;
+  const RECONNECT_MAX_MS = 15000;
+  const SESSION_STORAGE_KEY = "watchline.session.v1";
+  const ACTION_TIMEOUT_MS = 8000;
+
+  // ------------------------------------------------------------------- DOM
+  const $ = (id) => document.getElementById(id);
+
+  const videoEl = $("cameraVideo");
+  const cameraPaneEl = $("cameraPane");
+  const stageEmptyEl = $("stageEmpty");
+  const cameraStatusEl = $("cameraStatus");
+  const cameraSelectEl = $("cameraSelect");
+  const fullFrameToggleEl = $("fullFrameToggle");
+  const framingGuideToggleEl = $("framingGuideToggle");
+  const framingGuideEl = $("framingGuide");
+  const liveBadgeEl = $("liveBadge");
+  const cameraChipEl = $("cameraChip");
+  const micChipEl = $("micChip");
+  const btnFullscreen = $("btnFullscreen");
+
+  const btnStartStop = $("btnStartStop");
+  const btnSimFall = $("btnSimFall");
+  const btnReset = $("btnReset");
+  const voiceCaptionEl = $("voiceCaption");
+
+  const connectionChipEl = $("connectionChip");
+  const connectionTextEl = $("connectionText");
+  const stateChipEl = $("stateChip");
+  const btnPrivacyLocal = $("btnPrivacyLocal");
+  const btnPrivacyCloud = $("btnPrivacyCloud");
+
+  const stateBlockEl = $("stateBlock");
+  const stateValueEl = $("stateValue");
+  const narrativeTextEl = $("narrativeText");
+  const metricTimeEl = $("metricTime");
+  const metricFramesEl = $("metricFrames");
+  const metricCostEl = $("metricCost");
+  const barsContainerEl = $("barsContainer");
+  const classifierChipEl = $("classifierChip");
+  const dominantValueEl = $("dominantValue");
+  const postureValueEl = $("postureValue");
+  const fallValueEl = $("fallValue");
+  const providerValueEl = $("providerValue");
+  const footerTextEl = $("footerText");
+  const diagnosticsOutputEl = $("diagnosticsOutput");
+  const manualResponseEl = $("manualResponse");
+  const manualInputEl = $("manualInput");
+  const btnManualSend = $("btnManualSend");
+  const toastRegionEl = $("toastRegion");
+
   const cameraFraming = window.WatchLineCameraFraming;
-
-  const btnStartStop = document.getElementById("btnStartStop");
-  const btnSimFall = document.getElementById("btnSimFall");
-  const btnReset = document.getElementById("btnReset");
-  const voiceCaptionEl = document.getElementById("voiceCaption");
-
-  const narrativeTextEl = document.getElementById("narrativeText");
-  const metricTimeEl = document.getElementById("metricTime");
-  const metricFramesEl = document.getElementById("metricFrames");
-  const metricCostEl = document.getElementById("metricCost");
-  const barsContainerEl = document.getElementById("barsContainer");
-  const footerTextEl = document.getElementById("footerText");
-  const diagnosticsOutputEl = document.getElementById("diagnosticsOutput");
 
   const SpeechRecognitionCtor =
     window.SpeechRecognition || window.webkitSpeechRecognition || null;
   const SpeechSynthesisUtteranceCtor = window.SpeechSynthesisUtterance || null;
   const speechSynthesisSupported =
     "speechSynthesis" in window && SpeechSynthesisUtteranceCtor !== null;
-  const browserName = /OPR\//i.test(navigator.userAgent)
-    ? "Opera"
-    : /Edg\//i.test(navigator.userAgent)
-      ? "Edge"
+
+  const browserName = /Edg\//i.test(navigator.userAgent)
+    ? "Edge"
+    : /OPR\//i.test(navigator.userAgent)
+      ? "Opera"
       : /Chrome\//i.test(navigator.userAgent)
         ? "Chrome"
-        : "Other";
+        : /Firefox\//i.test(navigator.userAgent)
+          ? "Firefox"
+          : /Safari\//i.test(navigator.userAgent)
+            ? "Safari"
+            : "Other";
+
+  // ----------------------------------------------------------------- state
+  let ws = null;
+  let mediaStream = null;
+  let activeCameraTrack = null;
+  let trackEndedHandler = null;
+  let sampleTimer = null;
+  let inferenceBusy = false;
+  let reconnectTimerId = null;
+  let reconnectAttempts = 0;
+  let sessionId = "";
+  let lastServerSeq = 0;
+  let sessionSnapshot = null;
+  let resuming = false;
+  const pendingActions = new Map();
+  let running = false;
+  let starting = false;
+  let simulationMode = false;
+  let privacyMode = "LOCAL_ONLY";
+  let escalationState = "MONITORING";
+  let alertActive = false;
+  let scoresMode = "pending";
+  let currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0]));
+  let selectedCameraDeviceId = "";
+  let poseEngine = null;
+  let poseEngineStatus = "idle";
+  let lastInferenceErrorAt = 0;
+  let serverDiagnostics = null;
+  let serverModelReady = null;
+  let geminiProfile = { status: "UNKNOWN", model: "", error: null, errorCode: null };
+  let inferenceTimes = [];
+  let samplesSent = 0;
+  let voiceGeneration = 0;
+  let activeRecognition = null;
+  let listenTimerId = null;
+  let tailTimerId = null;
+  let captionTimerId = null;
+  let voiceHandled = false;
+  let lastTranscript = "";
+
   const voiceDiagnostics = {
     browser: browserName,
     speech_recognition_supported: SpeechRecognitionCtor !== null,
@@ -66,154 +164,29 @@
     last_recognition_error: "",
     camera_width: null,
     camera_height: null,
-    outgoing_width: canvasEl.width,
-    outgoing_height: canvasEl.height,
-    frame_fit_mode: "contain",
-    preview_mirrored: true,
+    pose_model_status: "idle",
+    pose_delegate: null,
+    inference_ms: null,
+    inference_fps: null,
+    landmark_count: null,
   };
-  let serverDiagnostics = null;
 
-  function renderDiagnostics() {
-    const vision = (serverDiagnostics && serverDiagnostics.vision) || {};
-    const gemini = (serverDiagnostics && serverDiagnostics.gemini) || {};
-    const val = (value) => (value === undefined || value === null ? "n/a" : value);
-    diagnosticsOutputEl.textContent = [
-      "VISION",
-      `Frames received / decoded: ${val(vision.frames_received)} / ${val(vision.frames_decoded)}`,
-      `MediaPipe initialized: ${val(vision.model_initialized)}`,
-      `Poses / person present: ${val(vision.poses_detected)} / ${val(vision.person_present)}`,
-      `Visible core landmarks: ${val(vision.visible_core_landmarks)}`,
-      `Frame: ${val(vision.frame_width)} x ${val(vision.frame_height)}; Stage 1: ${val(vision.stage1_ms)}`,
-      "",
-      "GEMINI",
-      `Status / model: ${val(gemini.status)} / ${val(gemini.model)}`,
-      `Last success: ${val(gemini.last_success_at)}`,
-      `Duration / tokens in-out-thinking: ${val(gemini.duration_ms)} ms / ${val(gemini.input_tokens)}-${val(gemini.output_tokens)}-${val(gemini.thinking_tokens)}`,
-      `Error: ${val(gemini.error)}`,
-      "",
-      "CAMERA",
-      `Source dimensions: ${val(voiceDiagnostics.camera_width)} x ${val(voiceDiagnostics.camera_height)}`,
-      `Outgoing dimensions: ${val(voiceDiagnostics.outgoing_width)} x ${val(voiceDiagnostics.outgoing_height)}`,
-      `Frame mode: ${val(voiceDiagnostics.frame_fit_mode)}; preview mirrored: ${val(voiceDiagnostics.preview_mirrored)}`,
-      "",
-      "VOICE",
-      `Browser / recognition / synthesis: ${voiceDiagnostics.browser} / ${voiceDiagnostics.speech_recognition_supported} / ${voiceDiagnostics.speech_synthesis_supported}`
-      `Microphone / TTS / STT: ${voiceDiagnostics.microphone_permission} / ${voiceDiagnostics.tts_status} / ${voiceDiagnostics.stt_status}`,
-      `TTS finish to STT start: ${val(voiceDiagnostics.stt_start_delay_ms)} ms`,
-      `Transcript: ${voiceDiagnostics.last_transcript || "none"}`,
-      `Recognition error: ${voiceDiagnostics.last_recognition_error || "none"}`,
-    ].join("\n");
-  }
-
-  function publishClientDiagnostics() {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "client_diagnostics", ...voiceDiagnostics }));
-    }
-    renderDiagnostics();
-  }
-
-  // State
-  let ws = null;
-  let mediaStream = null;
-  let sampleTimer = null;
-  let running = false;
-  let hasNarrative = false;
-  let escalationState = "MONITORING";
-  let alertActive = false;
-  let simulationMode = false;
-  let confidenceSource = "unavailable";
-  let reconnectTimerId = null;
-  let selectedCameraDeviceId = "";
-  let activeCameraTrack = null;
-  let activeCameraTrackEndedHandler = null;
-
-  let currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
-
-  // Persistent DOM row map keyed by class_id
   const barRows = new Map();
 
-  function initBarRows() {
-    CLASS_LABELS.forEach((label, index) => {
-      const row = document.createElement("div");
-      row.className = "bar-row";
-      row.dataset.classId = label;
-      row.setAttribute("role", "listitem");
-      row.style.transform = `translateY(${index * ROW_STRIDE_PX}px)`;
-
-      const fill = document.createElement("div");
-      fill.className = "bar-fill";
-      fill.setAttribute("role", "meter");
-      fill.setAttribute("aria-label", label);
-      fill.setAttribute("aria-valuemin", "0");
-      fill.setAttribute("aria-valuemax", "100");
-
-      const text = document.createElement("div");
-      text.className = "bar-label";
-      text.textContent = `0.0% ${label}`;
-
-      row.appendChild(fill);
-      row.appendChild(text);
-      barsContainerEl.appendChild(row);
-      barRows.set(label, { row, fill, text });
-    });
-    renderBars(currentScores);
+  // --------------------------------------------------------------- helpers
+  function toast(message, kind = "info") {
+    const node = document.createElement("div");
+    node.className = "toast";
+    node.dataset.kind = kind;
+    node.textContent = message;
+    toastRegionEl.appendChild(node);
+    setTimeout(() => node.remove(), 6000);
   }
 
-  function renderBars(scores = null) {
-    if (scores && typeof scores === "object") {
-      currentScores = { ...currentScores, ...scores };
-    }
-    const scoresAvailable = confidenceSource !== "unavailable";
-    const possibleFallScore = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
-    const fallAlertOverride =
-      scoresAvailable &&
-      (escalationState !== "MONITORING" || possibleFallScore >= 45.0);
-
-    const ranked = [...CLASS_LABELS].sort(
-      (a, b) => Number(currentScores[b] || 0) - Number(currentScores[a] || 0)
-    );
-
-    barsContainerEl.classList.toggle("scores-unavailable", !scoresAvailable);
-    ranked.forEach((label, rankIndex) => {
-      const val = Math.max(0, Math.min(100, Number(currentScores[label] || 0)));
-      const entry = barRows.get(label);
-      if (!entry) return;
-
-      const { row, fill, text } = entry;
-      row.style.transform = `translateY(${rankIndex * ROW_STRIDE_PX}px)`;
-      fill.style.width = scoresAvailable ? `${val.toFixed(1)}%` : "0%";
-      if (scoresAvailable) {
-        fill.setAttribute("aria-valuenow", val.toFixed(1));
-        fill.setAttribute("aria-valuetext", `${val.toFixed(1)} percent`);
-        text.textContent = `${val.toFixed(1)}% ${label}`;
-      } else {
-        fill.removeAttribute("aria-valuenow");
-        fill.setAttribute("aria-valuetext", "Activity score unavailable until Gemini returns a valid analysis");
-        text.textContent = `—% ${label}`;
-      }
-
-      row.classList.remove("is-alert", "is-top");
-      if (label === "POSSIBLE FALL · REVIEW" && fallAlertOverride) {
-        row.classList.add("is-alert");
-      } else if (scoresAvailable && rankIndex === 0 && !fallAlertOverride) {
-        row.classList.add("is-top");
-      }
-    });
-  }
-
-  function formatTime(seconds) {
-    const s = Math.max(0, Math.floor(Number(seconds) || 0));
-    return `${String(s).padStart(3, "0")} S`;
-  }
-
-  function formatFrames(frames) {
-    const f = Math.max(0, Math.floor(Number(frames) || 0));
-    return String(f).padStart(4, "0");
-  }
-
-  function formatCost(costUsd, uncertain) {
-    const c = Number(costUsd) || 0;
-    return `${c.toFixed(6)}${uncertain ? " + ?" : ""}`;
+  function stridePx() {
+    const value = getComputedStyle(document.documentElement).getPropertyValue("--bar-stride");
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 52;
   }
 
   function setCameraStatus(message, state = "idle") {
@@ -221,80 +194,334 @@
     cameraStatusEl.dataset.state = state;
   }
 
-  function applyCameraDisplayMode() {
-    const showFullFrame = fullFrameToggleEl.checked;
-    cameraPaneEl.classList.toggle("is-cropped", !showFullFrame);
-    framingGuideEl.hidden = !framingGuideToggleEl.checked;
-    voiceDiagnostics.frame_fit_mode = showFullFrame ? "contain" : "cover";
-    publishClientDiagnostics();
+  function setNarrative(text, muted = false) {
+    narrativeTextEl.textContent = text;
+    narrativeTextEl.classList.toggle("is-muted", muted);
   }
 
-  async function refreshCameraDevices() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-      cameraSelectEl.disabled = true;
-      cameraSelectEl.innerHTML = '<option value="">Camera selection unavailable</option>';
-      return;
+  function formatTime(seconds) {
+    const s = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${String(s).padStart(3, "0")} s`;
+  }
+
+  function formatFrames(frames) {
+    return String(Math.max(0, Math.floor(Number(frames) || 0))).padStart(4, "0");
+  }
+
+  function formatCost(cost, uncertain) {
+    const value = Number(cost) || 0;
+    return `${value.toFixed(6)}${uncertain ? " +" : ""}`;
+  }
+
+  function wsOpen() {
+    return ws !== null && ws.readyState === WebSocket.OPEN;
+  }
+
+  function send(payload) {
+    if (!wsOpen()) return false;
+    ws.send(JSON.stringify(payload));
+    return true;
+  }
+
+  function createSessionId() {
+    const bytes = new Uint8Array(16);
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
     }
+    return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+  }
+
+  function loadStoredSession() {
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const cameras = devices.filter((device) => device.kind === "videoinput");
-      const preferredId = selectedCameraDeviceId || cameraSelectEl.value;
-      cameraSelectEl.innerHTML = "";
-      const defaultOption = document.createElement("option");
-      defaultOption.value = "";
-      defaultOption.textContent = "Default camera";
-      cameraSelectEl.appendChild(defaultOption);
-      cameras.forEach((device, index) => {
-        const option = document.createElement("option");
-        option.value = device.deviceId;
-        option.textContent = device.label || `Camera ${index + 1}`;
-        cameraSelectEl.appendChild(option);
-      });
-      cameraSelectEl.disabled = cameras.length === 0;
-      if (preferredId && cameras.some((device) => device.deviceId === preferredId)) {
-        cameraSelectEl.value = preferredId;
-      } else if (preferredId) {
-        selectedCameraDeviceId = "";
-        cameraSelectEl.value = "";
-        if (running) {
-          stopMonitoring();
-          setCameraStatus("SELECTED CAMERA DISCONNECTED. CHOOSE AN AVAILABLE CAMERA AND RESTART.", "error");
-        }
-      }
+      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.session_id !== "string") return null;
+      return parsed;
     } catch (error) {
-      cameraSelectEl.disabled = true;
-      setCameraStatus("CAMERA LIST UNAVAILABLE. THE DEFAULT CAMERA CAN STILL BE USED.", "error");
+      return null;
     }
   }
 
-  function updateCameraDimensions() {
-    const track = activeCameraTrack;
-    const trackSettings = track && typeof track.getSettings === "function" ? track.getSettings() : {};
-    voiceDiagnostics.camera_width = videoEl.videoWidth || trackSettings.width || null;
-    voiceDiagnostics.camera_height = videoEl.videoHeight || trackSettings.height || null;
-    voiceDiagnostics.outgoing_width = canvasEl.width;
-    voiceDiagnostics.outgoing_height = canvasEl.height;
-    voiceDiagnostics.preview_mirrored = true;
-    voiceDiagnostics.frame_fit_mode = fullFrameToggleEl.checked ? "contain" : "cover";
-    publishClientDiagnostics();
+  function storeSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    sessionSnapshot = snapshot;
+    try {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch (error) {
+      // Storage can be unavailable in private mode; reconnect still works in-page.
+    }
   }
 
-  // Half-Duplex Voice Agent (TTS + STT)
-  let activeRecognition = null;
-  let listenTimeoutId = null;
-  let tailTimerId = null;
-  let captionHideTimerId = null;
-  let voiceHandled = false;
-
-  function setVoiceDiagnostics(changes) {
-    Object.assign(voiceDiagnostics, changes);
-    publishClientDiagnostics();
+  function clearStoredSession() {
+    sessionSnapshot = null;
+    try {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (error) {
+      // ignore
+    }
   }
 
+  function newActionId() {
+    return `a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function waitForSocket(timeoutMs = 5000) {
+    if (wsOpen()) return Promise.resolve(true);
+    if (!ws) connectWebSocket();
+    if (!ws) return Promise.resolve(false);
+    const socket = ws;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve(false);
+      }, timeoutMs);
+      function cleanup() {
+        window.clearTimeout(timer);
+        socket.removeEventListener("open", onOpen);
+        socket.removeEventListener("close", onClose);
+      }
+      function onOpen() {
+        cleanup();
+        resolve(true);
+      }
+      function onClose() {
+        cleanup();
+        resolve(false);
+      }
+      socket.addEventListener("open", onOpen);
+      socket.addEventListener("close", onClose);
+    });
+  }
+
+  async function sendAction(type, extra = {}, { timeoutMs = ACTION_TIMEOUT_MS } = {}) {
+    const actionId = newActionId();
+    const connected = await waitForSocket();
+    if (!connected) return { status: "FAILED", detail: "OFFLINE" };
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        pendingActions.delete(actionId);
+        resolve({ status: "FAILED", detail: "TIMEOUT" });
+      }, timeoutMs);
+      pendingActions.set(actionId, { resolve, timer });
+      const sent = send({ type, action_id: actionId, ...extra });
+      if (!sent) {
+        window.clearTimeout(timer);
+        pendingActions.delete(actionId);
+        resolve({ status: "FAILED", detail: "OFFLINE" });
+      }
+    });
+  }
+
+  function resolveAction(message) {
+    const pending = pendingActions.get(message.action_id);
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    pendingActions.delete(message.action_id);
+    pending.resolve(message);
+  }
+
+  function setButtonBusy(button, busy, label) {
+    if (!button) return;
+    if (busy) {
+      button.dataset.idleLabel = button.textContent;
+      button.textContent = label || "Working…";
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    } else {
+      if (button.dataset.idleLabel) button.textContent = button.dataset.idleLabel;
+      delete button.dataset.idleLabel;
+      button.disabled = false;
+      button.setAttribute("aria-busy", "false");
+    }
+  }
+
+  // ------------------------------------------------------------------ bars
+  function initBarRows() {
+    CLASS_LABELS.forEach((label, index) => {
+      const row = document.createElement("div");
+      row.className = "bar-row";
+      row.dataset.classId = label;
+      row.dataset.kind = CLASS_KIND[label] || "normal";
+      row.setAttribute("role", "listitem");
+      row.style.transform = `translateY(${index * stridePx()}px)`;
+
+      const fill = document.createElement("div");
+      fill.className = "bar-fill";
+
+      const content = document.createElement("div");
+      content.className = "bar-content";
+
+      const rank = document.createElement("span");
+      rank.className = "bar-rank";
+      rank.textContent = String(index + 1);
+
+      const name = document.createElement("span");
+      name.className = "bar-label";
+      name.textContent = DISPLAY_LABELS[label];
+
+      const value = document.createElement("span");
+      value.className = "bar-value";
+      value.textContent = "—";
+
+      content.append(rank, name, value);
+      row.append(fill, content);
+      barsContainerEl.appendChild(row);
+      barRows.set(label, { row, fill, name, value, rank });
+    });
+    renderBars();
+  }
+
+  function renderBars() {
+    const pending = scoresMode === "pending";
+    const stride = stridePx();
+    barsContainerEl.classList.toggle("is-pending", pending);
+
+    const fallScore = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
+    const alertOverride = !pending && (fallScore >= 45 || alertActive);
+
+    const ranked = pending
+      ? [...CLASS_LABELS]
+      : [...CLASS_LABELS].sort(
+          (a, b) => Number(currentScores[b] || 0) - Number(currentScores[a] || 0)
+        );
+
+    ranked.forEach((label, index) => {
+      const entry = barRows.get(label);
+      if (!entry) return;
+      const value = Math.max(0, Math.min(100, Number(currentScores[label] || 0)));
+
+      entry.row.style.transform = `translateY(${index * stride}px)`;
+      entry.rank.textContent = String(index + 1);
+
+      if (pending) {
+        entry.fill.style.width = "0%";
+        entry.value.textContent = "—";
+        entry.row.classList.remove("is-leader", "is-alert");
+        entry.row.removeAttribute("aria-label");
+        return;
+      }
+
+      entry.fill.style.width = `${value.toFixed(1)}%`;
+      entry.value.textContent = `${value.toFixed(1)}%`;
+      entry.row.setAttribute(
+        "aria-label",
+        `${DISPLAY_LABELS[label]} ${value.toFixed(1)} percent`
+      );
+
+      entry.row.classList.toggle("is-leader", index === 0 && !alertOverride);
+      entry.row.classList.toggle(
+        "is-alert",
+        label === "POSSIBLE FALL · REVIEW" && alertOverride
+      );
+    });
+
+    fallValueEl.textContent = pending ? "—" : `${fallScore.toFixed(1)}%`;
+  }
+
+  function applyActivityResult(message) {
+    const scores = message.activity_scores;
+    if (!scores || typeof scores !== "object") return;
+
+    const next = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0]));
+    let total = 0;
+    CLASS_LABELS.forEach((label) => {
+      const value = Number(scores[label]);
+      next[label] = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+      total += next[label];
+    });
+    if (total <= 0) return;
+
+    currentScores = next;
+    scoresMode = message.is_simulated ? "simulated" : "live";
+    renderBars();
+
+    dominantValueEl.textContent = DISPLAY_LABELS[message.dominant_activity] || "—";
+    postureValueEl.textContent = message.posture || "—";
+
+    const status = message.classifier_status || "OK";
+    classifierChipEl.textContent =
+      status === "WARMING_UP"
+        ? "Warming up"
+        : status === "NO_PERSON"
+          ? "No person"
+          : status === "UNCERTAIN"
+            ? "Uncertain"
+            : status === "INFERENCE_FAILED"
+              ? "Inference failed"
+              : "Classifying";
+    classifierChipEl.dataset.state =
+      status === "NO_PERSON" || status === "INFERENCE_FAILED"
+        ? "offline"
+        : status === "UNCERTAIN"
+          ? "review"
+          : "online";
+
+    if (message.person_present === false) {
+      cameraChipEl.textContent = "No person";
+      cameraChipEl.dataset.state = "warn";
+    } else if (message.pose_detected) {
+      cameraChipEl.textContent = "Person detected";
+      cameraChipEl.dataset.state = "ok";
+    }
+  }
+
+  // ------------------------------------------------------------ diagnostics
+  function renderDiagnostics() {
+    const vision = (serverDiagnostics && serverDiagnostics.vision) || {};
+    const gemini = (serverDiagnostics && serverDiagnostics.gemini) || {};
+    const connection = (serverDiagnostics && serverDiagnostics.connection) || {};
+    const val = (value) => (value === undefined || value === null ? "n/a" : value);
+
+    diagnosticsOutputEl.textContent = [
+      "VISION",
+      `BlazePose model preflight: ${val(serverModelReady)} · delegate: ${val(vision.pose_delegate || voiceDiagnostics.pose_delegate)}`,
+      `Browser inference: ${val(vision.inference_ms ?? voiceDiagnostics.inference_ms)} ms · ${val(vision.inference_fps ?? voiceDiagnostics.inference_fps)} fps · landmarks: ${val(voiceDiagnostics.landmark_count)}`,
+      `Samples sent / in window: ${val(vision.samples_received)} / ${val(vision.samples_in_window)}`,
+      `Pose detected / person present: ${val(vision.pose_detected)} / ${val(vision.person_present)}`,
+      `Visible core landmarks / pose quality: ${val(vision.visible_core_landmarks)} / ${val(vision.pose_quality)}`,
+      `Posture / classifier: ${val(vision.posture)} / ${val(vision.classifier_status)}`,
+      `Server classify time: ${val(vision.classify_ms)} ms`,
+      "",
+      "AI",
+      `Privacy mode: ${privacyMode}`,
+      `Gemini status / model: ${val(gemini.status || geminiProfile.status)} / ${val(gemini.model || geminiProfile.model)}`,
+      `Last success: ${val(gemini.last_success_at)}`,
+      `Duration / tokens in-out-thinking: ${val(gemini.duration_ms)} ms / ${val(gemini.input_tokens)}-${val(gemini.output_tokens)}-${val(gemini.thinking_tokens)}`,
+      `Error: ${val(gemini.error)}`,
+      "",
+      "VOICE",
+      `Browser / recognition / synthesis: ${browserName} / ${voiceDiagnostics.speech_recognition_supported} / ${voiceDiagnostics.speech_synthesis_supported}`,
+      `Microphone / TTS / STT: ${voiceDiagnostics.microphone_permission} / ${voiceDiagnostics.tts_status} / ${voiceDiagnostics.stt_status}`,
+      `TTS end to STT start: ${val(voiceDiagnostics.stt_start_delay_ms)} ms`,
+      `Last transcript: ${voiceDiagnostics.last_transcript || "none"}`,
+      `Recognition error: ${voiceDiagnostics.last_recognition_error || "none"}`,
+      "",
+      "CONNECTION",
+      `WebSocket: ${wsOpen() ? "open" : ws ? "connecting/closed" : "offline"}`,
+      `Session active: ${val(connection.active)} · escalation: ${val(connection.escalation_state || escalationState)}`,
+      `Camera: ${val(vision.camera_width)} x ${val(vision.camera_height)}`,
+    ].join("\n");
+  }
+
+  function publishClientDiagnostics() {
+    voiceDiagnostics.inference_fps = inferenceTimes.length
+      ? Math.round(
+          (inferenceTimes.length /
+            Math.max(1, (inferenceTimes[inferenceTimes.length - 1] - inferenceTimes[0]) / 1000)) * 10
+        ) / 10
+      : null;
+    send({ type: "client_diagnostics", ...voiceDiagnostics });
+    renderDiagnostics();
+  }
+
+  // ------------------------------------------------------------------ voice
   function showCaption(text, autoHideMs = null) {
-    if (captionHideTimerId) {
-      clearTimeout(captionHideTimerId);
-      captionHideTimerId = null;
+    if (captionTimerId) {
+      clearTimeout(captionTimerId);
+      captionTimerId = null;
     }
     if (!text) {
       voiceCaptionEl.hidden = true;
@@ -304,235 +531,232 @@
     voiceCaptionEl.textContent = text;
     voiceCaptionEl.hidden = false;
     if (autoHideMs) {
-      captionHideTimerId = setTimeout(() => {
+      captionTimerId = setTimeout(() => {
         voiceCaptionEl.hidden = true;
       }, autoHideMs);
     }
   }
 
   function stopRecognition() {
-    if (!activeRecognition) return;
-    try {
-      activeRecognition.onresult = null;
-      activeRecognition.onerror = null;
-      activeRecognition.onend = null;
-      activeRecognition.onstart = null;
-      activeRecognition.abort();
-    } catch (err) {
-      setVoiceDiagnostics({
-        last_recognition_error: `abort failed: ${String(err.message || err)}`,
-      });
+    if (listenTimerId) {
+      clearTimeout(listenTimerId);
+      listenTimerId = null;
     }
-    activeRecognition = null;
-  }
-
-  function stopListening() {
     if (tailTimerId) {
       clearTimeout(tailTimerId);
       tailTimerId = null;
     }
-    if (listenTimeoutId) {
-      clearTimeout(listenTimeoutId);
-      listenTimeoutId = null;
+    if (!activeRecognition) {
+      voiceDiagnostics.stt_status = "idle";
+      return;
     }
-    stopRecognition();
-    setVoiceDiagnostics({ stt_status: "idle" });
+    const recognition = activeRecognition;
+    activeRecognition = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    recognition.onstart = null;
+    try {
+      recognition.abort();
+    } catch (error) {
+      voiceDiagnostics.last_recognition_error = `abort failed: ${error.message || error}`;
+    }
+    voiceDiagnostics.stt_status = "idle";
   }
 
   function stopAllVoice() {
-    stopListening();
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    voiceGeneration += 1;
+    stopRecognition();
+    if (speechSynthesisSupported) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (error) {
+        // ignore
+      }
     }
-    setVoiceDiagnostics({ tts_status: "idle" });
+    voiceDiagnostics.tts_status = "idle";
     showCaption(null);
+    manualResponseEl.hidden = true;
   }
 
-  function startListening(listenSec) {
-    stopListening();
-    voiceHandled = false;
-
-    const durationMs = Math.max(1000, Number(listenSec) * 1000);
-    listenTimeoutId = setTimeout(() => {
-      listenTimeoutId = null;
-      stopRecognition();
-      setVoiceDiagnostics({
-        stt_status: voiceHandled ? "final transcript sent; server response pending" : "timed out without final transcript",
-      });
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "voice_timeout" }));
+  function speak(text, generation) {
+    return new Promise((resolve) => {
+      if (!text) {
+        resolve();
+        return;
       }
+      showCaption(text);
+      if (!speechSynthesisSupported) {
+        voiceDiagnostics.tts_status = "unsupported";
+        toast("Speech output is not available in this browser.", "warn");
+        resolve();
+        return;
+      }
+      let settled = false;
+      const finish = (status) => {
+        if (settled) return;
+        settled = true;
+        if (generation !== voiceGeneration) {
+          resolve();
+          return;
+        }
+        voiceDiagnostics.tts_status = status;
+        voiceDiagnostics.tts_finished_at_ms = performance.now();
+        resolve();
+      };
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtteranceCtor(text);
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
+        utterance.onend = () => finish("finished");
+        utterance.onerror = (event) => finish(`error: ${event.error || "unknown"}`);
+        voiceDiagnostics.tts_status = "speaking";
+        window.speechSynthesis.speak(utterance);
+      } catch (error) {
+        finish(`failed: ${error.message || error}`);
+      }
+      // Safety net: some browsers never fire onend.
+      setTimeout(() => finish("timeout"), Math.min(20000, 1200 + text.length * 90));
+    });
+  }
+
+  function startListening(seconds, generation) {
+    stopRecognition();
+    voiceHandled = false;
+    const durationMs = Math.max(1000, Number(seconds || 8) * 1000);
+
+    listenTimerId = setTimeout(() => {
+      listenTimerId = null;
+      if (generation !== voiceGeneration) return;
+      stopRecognition();
+      voiceDiagnostics.stt_status = voiceHandled
+        ? "final transcript sent"
+        : "timed out without a final transcript";
+      send({ type: "voice_timeout" });
     }, durationMs);
 
     if (!SpeechRecognitionCtor) {
-      setVoiceDiagnostics({
-        stt_status: "unsupported",
-        last_recognition_error: `SpeechRecognition is unavailable in ${browserName}; use Chrome or Edge.`,
-      });
-      showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. USE CHROME OR EDGE.`);
-      return;
-    }
-
-    if (voiceDiagnostics.microphone_permission !== "granted") {
-      setVoiceDiagnostics({
-        stt_status: "microphone unavailable",
-        last_recognition_error: "Microphone access was not granted.",
-      });
+      voiceDiagnostics.stt_status = "unsupported";
+      voiceDiagnostics.last_recognition_error = `Speech recognition is unavailable in ${browserName}.`;
+      manualResponseEl.hidden = false;
+      if (!alertActive) {
+        setNarrative(
+          `Voice recognition is not available in ${browserName}. Type your answer below, or press Reset.`,
+          false
+        );
+      }
+      publishClientDiagnostics();
       return;
     }
 
     try {
-      const rec = new SpeechRecognitionCtor();
-      rec.lang = "en-US";
-      rec.interimResults = true;
-      rec.continuous = true;
+      const recognition = new SpeechRecognitionCtor();
+      recognition.lang = "en-US";
+      recognition.interimResults = true;
+      recognition.continuous = true;
 
-      rec.onresult = (event) => {
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const result = event.results[i];
+      recognition.onstart = () => {
+        if (generation !== voiceGeneration) return;
+        const startedAt = performance.now();
+        voiceDiagnostics.microphone_permission = "granted";
+        voiceDiagnostics.stt_status = "listening";
+        voiceDiagnostics.stt_started_at_ms = startedAt;
+        voiceDiagnostics.stt_start_delay_ms =
+          voiceDiagnostics.tts_finished_at_ms === null
+            ? null
+            : Math.round(startedAt - voiceDiagnostics.tts_finished_at_ms);
+        publishClientDiagnostics();
+      };
+
+      recognition.onresult = (event) => {
+        if (generation !== voiceGeneration) return;
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          const result = event.results[index];
           const transcript = (result[0]?.transcript || "").trim();
           if (!transcript) continue;
-          showCaption(transcript);
-          if (result.isFinal && !voiceHandled && ws && ws.readyState === WebSocket.OPEN) {
+          showCaption(transcript, 4000);
+          if (result.isFinal && !voiceHandled) {
             voiceHandled = true;
-            setVoiceDiagnostics({
-              stt_status: "final transcript sent",
-              last_transcript: transcript,
-              last_recognition_error: "",
-            });
-            ws.send(
-              JSON.stringify({
-                type: "voice_result",
-                transcript,
-                is_final: true,
-              })
-            );
+            lastTranscript = transcript;
+            voiceDiagnostics.last_transcript = transcript;
+            voiceDiagnostics.stt_status = "final transcript sent";
+            voiceDiagnostics.last_recognition_error = "";
+            send({ type: "voice_result", transcript, is_final: true });
+            publishClientDiagnostics();
             stopRecognition();
           }
         }
       };
 
-      rec.onerror = (event) => {
+      recognition.onerror = (event) => {
+        if (generation !== voiceGeneration) return;
         const error = event.error || "unknown";
-        const permissionError = error === "not-allowed" || error === "service-not-allowed";
-        setVoiceDiagnostics({
-          stt_status: `error: ${error}`,
-          last_recognition_error: error,
-        });
-        if (permissionError) {
-          if (listenTimeoutId) {
-            clearTimeout(listenTimeoutId);
-            listenTimeoutId = null;
-          }
+        voiceDiagnostics.last_recognition_error = error;
+        voiceDiagnostics.stt_status = `error: ${error}`;
+        if (error === "not-allowed" || error === "service-not-allowed") {
+          voiceDiagnostics.microphone_permission = "denied";
           stopRecognition();
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "voice_timeout" }));
+          manualResponseEl.hidden = false;
+          if (!alertActive) {
+            setNarrative("Microphone access was denied. Type your answer below.", false);
           }
-          showCaption("MICROPHONE ACCESS WAS DENIED. CHECK BROWSER PERMISSIONS.");
+        } else if (error === "no-speech") {
+          voiceDiagnostics.stt_status = "no speech detected";
         }
+        publishClientDiagnostics();
       };
 
-      rec.onstart = () => {
-        const sttStartedAt = performance.now();
-        setVoiceDiagnostics({
-          stt_status: "listening",
-          stt_started_at_ms: sttStartedAt,
-          stt_start_delay_ms:
-            voiceDiagnostics.tts_finished_at_ms === null
-              ? null
-              : Math.round(sttStartedAt - voiceDiagnostics.tts_finished_at_ms),
-        });
-      };
-      rec.onend = () => {
-        if (activeRecognition === rec) {
+      recognition.onend = () => {
+        if (activeRecognition === recognition) {
           activeRecognition = null;
-          if (!voiceHandled) {
-            setVoiceDiagnostics({
-              stt_status: "recognition ended before a final transcript",
-              last_recognition_error: "Speech recognition ended unexpectedly.",
-            });
+          if (!voiceHandled && voiceDiagnostics.stt_status === "listening") {
+            voiceDiagnostics.stt_status = "recognition ended";
           }
         }
       };
 
-      activeRecognition = rec;
-      rec.start();
-      setVoiceDiagnostics({ stt_status: "starting" });
-    } catch (err) {
+      activeRecognition = recognition;
+      voiceDiagnostics.stt_status = "starting";
+      recognition.start();
+    } catch (error) {
       activeRecognition = null;
-      setVoiceDiagnostics({
-        stt_status: "failed to start",
-        last_recognition_error: String(err.message || err),
-      });
-      showCaption(`SPEECH RECOGNITION FAILED: ${String(err.message || err).toUpperCase()}`);
+      voiceDiagnostics.stt_status = "failed to start";
+      voiceDiagnostics.last_recognition_error = String(error.message || error);
+      manualResponseEl.hidden = false;
+      publishClientDiagnostics();
     }
   }
 
-  function speakAndMaybeListen(speakText, listenSec) {
-    // Half-duplex rule: abort STT before TTS speaks
-    stopListening();
-    setVoiceDiagnostics({
-      tts_finished_at_ms: null,
-      stt_started_at_ms: null,
-      stt_start_delay_ms: null,
-    });
+  async function handleVoicePrompt(text, listenSec) {
+    const generation = ++voiceGeneration;
+    // Half duplex: stop the microphone before the prompt is spoken.
+    stopRecognition();
+    voiceDiagnostics.tts_finished_at_ms = null;
+    voiceDiagnostics.stt_started_at_ms = null;
+    voiceDiagnostics.stt_start_delay_ms = null;
 
-    if (!speakText) {
-      if (listenSec && listenSec > 0) {
-        startListening(listenSec);
-      }
-      return;
-    }
+    await speak(text, generation);
+    if (generation !== voiceGeneration) return;
 
-    showCaption(speakText, listenSec ? null : 4500);
-
-    const onSpeechFinished = (status = "finished") => {
-      setVoiceDiagnostics({
-        tts_status: status,
-        tts_finished_at_ms: performance.now(),
+    if (listenSec && listenSec > 0) {
+      voiceDiagnostics.stt_status = "waiting for audio tail";
+      await new Promise((resolve) => {
+        tailTimerId = setTimeout(resolve, 300);
       });
-      if (listenSec && listenSec > 0) {
-        setVoiceDiagnostics({ stt_status: "waiting for 300 ms audio tail" });
-        tailTimerId = setTimeout(() => {
-          startListening(listenSec);
-        }, 300); // 300ms acoustic tail delay
-      }
-    };
-
-    if (speechSynthesisSupported) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtteranceCtor(speakText);
-      utterance.rate = 1.0;
-      utterance.pitch = 1.0;
-      let settled = false;
-      const finishOnce = () => {
-        if (settled) return;
-        settled = true;
-        onSpeechFinished("finished");
-      };
-      utterance.onend = finishOnce;
-      utterance.onerror = (event) => {
-        if (settled) return;
-        settled = true;
-        onSpeechFinished(`error: ${event.error || "unknown"}`);
-      };
-      setVoiceDiagnostics({ tts_status: "speaking" });
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch (err) {
-        onSpeechFinished(`failed: ${String(err.message || err)}`);
-      }
+      if (generation !== voiceGeneration) return;
+      startListening(listenSec, generation);
     } else {
-      setVoiceDiagnostics({
-        tts_status: "unsupported",
-        last_recognition_error: "Speech synthesis is unavailable in this browser.",
-      });
-      showCaption("SPEECH OUTPUT IS UNAVAILABLE IN THIS BROWSER.");
-      onSpeechFinished("unsupported");
+      showCaption(text, 4500);
     }
   }
 
-  // WebSocket Connection
+  // -------------------------------------------------------------------- ws
+  function setConnection(state, text) {
+    connectionChipEl.dataset.state = state;
+    connectionTextEl.textContent = text;
+  }
+
   function connectWebSocket() {
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       return;
@@ -541,199 +765,480 @@
       clearTimeout(reconnectTimerId);
       reconnectTimerId = null;
     }
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
     ws = socket;
+    setConnection("idle", "Connecting");
 
     socket.onopen = () => {
       if (ws !== socket) return;
+      reconnectAttempts = 0;
+      setConnection("online", "Connected");
       publishClientDiagnostics();
-      // Simulation suppression is session-scoped on the server. Re-assert it
-      // after reconnect before any new camera frames can be analysed.
-      if (simulationMode) {
-        socket.send(JSON.stringify({ type: "simulate_fall" }));
-      }
+      resumeOrStartSession();
     };
 
     socket.onmessage = (event) => {
       if (ws !== socket) return;
-      let msg;
+      let message;
       try {
-        msg = JSON.parse(event.data);
-      } catch (err) {
-        setVoiceDiagnostics({
-          last_recognition_error: `Invalid server message: ${String(err.message || err)}`,
-        });
+        message = JSON.parse(event.data);
+      } catch (error) {
+        toast("Received an invalid server message.", "error");
         return;
       }
-
-      if (msg.type === "runtime_status") {
-        const status = msg.gemini_status || "UNKNOWN";
-        if (status === "UNCONFIGURED" || status === "DISABLED") {
-          confidenceSource = "unavailable";
-          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
-          renderBars();
-          narrativeTextEl.textContent =
-            `LOCAL POSE MONITORING ACTIVE. GEMINI ${status}. ACTIVITY CATEGORIES NEED A VALID GEMINI API KEY.`;
-          narrativeTextEl.classList.remove("is-muted");
-        } else {
-          narrativeTextEl.textContent = "CAMERA CONNECTED. WAITING FOR THE FIRST ACTIVITY ANALYSIS.";
-          narrativeTextEl.classList.add("is-muted");
-        }
-        if (msg.model_initialized === false) {
-          setCameraStatus("MEDIAPIPE MODEL IS NOT INITIALIZED. CHECK SERVER /HEALTH AND MODEL FILE.", "error");
-        }
-      } else if (msg.type === "telemetry_tick") {
-        metricTimeEl.textContent = formatTime(msg.elapsed_sec);
-        metricFramesEl.textContent = formatFrames(msg.frames);
-        metricCostEl.textContent = formatCost(msg.cost_usd, msg.cost_uncertain);
-        if (msg.footer_text) footerTextEl.textContent = msg.footer_text;
-        if (msg.diagnostics) {
-          serverDiagnostics = msg.diagnostics;
-          if (
-            running &&
-            !hasNarrative &&
-            !alertActive &&
-            ["DISABLED", "UNCONFIGURED"].includes(serverDiagnostics.gemini?.status)
-          ) {
-            narrativeTextEl.textContent =
-              "LOCAL POSE MONITORING ACTIVE. GEMINI ANALYSIS IS NOT CONFIGURED.";
-            narrativeTextEl.classList.remove("is-muted");
-          }
-          renderDiagnostics();
-        }
-      } else if (msg.type === "vlm_status") {
-        if (msg.status) {
-          serverDiagnostics = serverDiagnostics || {};
-          serverDiagnostics.gemini = {
-            ...(serverDiagnostics.gemini || {}),
-            status: msg.status,
-            model: msg.model,
-            error: msg.error || null,
-            last_success_at: msg.last_success_at || null,
-            duration_ms: msg.duration_ms || null,
-          };
-          renderDiagnostics();
-        }
-        if (msg.in_flight) {
-          narrativeTextEl.textContent = "REVIEWING TEMPORAL FRAME WINDOW...";
-          narrativeTextEl.classList.add("is-muted");
-        } else if (msg.error) {
-          narrativeTextEl.textContent = `GEMINI ERROR: ${msg.error}`;
-          narrativeTextEl.classList.remove("is-muted");
-        }
-      } else if (msg.type === "vlm_result") {
-        hasNarrative = true;
-        if (msg.is_simulated || msg.classification_source === "SIMULATED") {
-          simulationMode = true;
-          confidenceSource = "simulation";
-          narrativeTextEl.textContent = `SIMULATED EVENT · ${msg.narrative || "FALL TEST"} · NO REAL ALERTS WILL BE SENT`;
-          setCameraStatus("SIMULATION MODE ACTIVE · RESET BEFORE LIVE MONITORING. NO WEBHOOK OR SMS WILL BE SENT.", "error");
-          if (msg.scores) renderBars(msg.scores);
-        } else if (msg.classification_source === "LOCAL_POSE_ONLY") {
-          confidenceSource = "unavailable";
-          currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
-          renderBars();
-          narrativeTextEl.textContent =
-            `${msg.narrative || "LOCAL POSE ONLY"} · ACTIVITY PERCENTAGES UNAVAILABLE. SET GEMINI_API_KEY IN THE SERVER ENVIRONMENT.`;
-        } else {
-          confidenceSource = msg.scores ? "gemini" : "unavailable";
-          narrativeTextEl.textContent = msg.narrative || "NO SUMMARY AVAILABLE.";
-          if (msg.scores) renderBars(msg.scores);
-        }
-        narrativeTextEl.classList.remove("is-muted");
-        metricCostEl.textContent = formatCost(msg.cost_usd, msg.cost_uncertain);
-        if (msg.footer_text) footerTextEl.textContent = msg.footer_text;
-      } else if (msg.type === "diagnostic_error") {
-        const area = String(msg.area || "SYSTEM").toUpperCase();
-        narrativeTextEl.textContent = `${area} ERROR: ${msg.error}`;
-        narrativeTextEl.classList.remove("is-muted");
-        if (msg.area === "vision") setCameraStatus(`FRAME ERROR: ${msg.error}`, "error");
-      } else if (msg.type === "escalation_update") {
-        escalationState = msg.state || "MONITORING";
-        alertActive = Boolean(msg.alert_active);
-        renderBars(currentScores);
-
-        if (msg.dispatch_status) {
-          footerTextEl.textContent = `ALERT DELIVERY: ${msg.dispatch_status}`;
-          if (msg.dispatch_status === "SIMULATION_SUPPRESSED") {
-            setCameraStatus("SIMULATION COMPLETE · NO EXTERNAL ALERT WAS SENT.", "error");
-          } else if (msg.dispatch_status === "NOT_CONFIGURED") {
-            setCameraStatus("NO ALERT DESTINATION CONFIGURED · NOTHING WAS SENT.", "error");
-          } else if (msg.dispatch_status === "FAILED") {
-            setCameraStatus("ALERT DELIVERY FAILED · CHECK SERVER LOGS AND PROVIDER SETTINGS.", "error");
-          } else if (msg.dispatch_status === "ACCEPTED_BY_PROVIDER") {
-            setCameraStatus("PROVIDER ACCEPTED THE ALERT. CHECK THE PROVIDER FOR FINAL DELIVERY STATUS.", "active");
-          }
-        }
-        if (msg.speak_text) {
-          speakAndMaybeListen(msg.speak_text, msg.listen_sec);
-        } else if (escalationState === "MONITORING" && !alertActive) {
-          stopAllVoice();
-        }
-      }
+      handleServerMessage(message);
     };
 
     socket.onclose = () => {
       if (ws === socket) ws = null;
-      // A replaced socket may close after a camera switch; do not spawn a
-      // duplicate reconnect while its replacement is already connecting/open.
-      if (!running || ws !== null) return;
-      setCameraStatus("WEBSOCKET DISCONNECTED · RECONNECTING…", "error");
-      if (reconnectTimerId) clearTimeout(reconnectTimerId);
-      reconnectTimerId = setTimeout(() => {
-        reconnectTimerId = null;
-        if (running) connectWebSocket();
-      }, 1000);
+      setConnection("offline", "Offline");
+      if (!running) return;
+      scheduleReconnect();
     };
 
     socket.onerror = () => {
-      if (ws !== socket) return;
-      narrativeTextEl.textContent = "WEBSOCKET CONNECTION ERROR. CHECK SERVER STATUS.";
-      narrativeTextEl.classList.remove("is-muted");
+      setConnection("error", "Connection error");
     };
   }
 
-  function captureAndSendFrame() {
-    if (!running || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) return;
+  function resumeOrStartSession() {
+    const stored = loadStoredSession();
+    if (stored && stored.session_id === sessionId && stored.snapshot) {
+      resuming = true;
+      setConnection("idle", "Resuming session");
+      send({
+        type: "session_resume",
+        session_id: sessionId,
+        last_seq: lastServerSeq,
+        snapshot: stored.snapshot,
+      });
+      return;
+    }
+    send({ type: "session_start", session_id: sessionId });
+  }
 
-    try {
-      const frameInfo = fullFrameToggleEl.checked
-        ? cameraFraming.drawContainedFrame(ctx, videoEl, canvasEl)
-        : cameraFraming.drawCoverFrame(ctx, videoEl, canvasEl);
-      voiceDiagnostics.camera_width = frameInfo.sourceWidth;
-      voiceDiagnostics.camera_height = frameInfo.sourceHeight;
-      voiceDiagnostics.outgoing_width = frameInfo.outputWidth;
-      voiceDiagnostics.outgoing_height = frameInfo.outputHeight;
-      voiceDiagnostics.frame_fit_mode = fullFrameToggleEl.checked ? "contain" : "cover";
-      voiceDiagnostics.preview_mirrored = true;
+  function scheduleReconnect() {
+    if (reconnectTimerId) return;
+    const delay = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * 2 ** reconnectAttempts
+    );
+    reconnectAttempts += 1;
+    setConnection("idle", `Reconnecting in ${Math.max(1, Math.round(delay / 1000))}s`);
+    reconnectTimerId = window.setTimeout(() => {
+      reconnectTimerId = null;
+      if (running) connectWebSocket();
+    }, delay);
+  }
 
-      const dataUrl = canvasEl.toDataURL("image/jpeg", 0.75);
-      const jpegB64 = dataUrl.split(",", 2)[1];
-      if (!jpegB64) throw new Error("Could not encode a camera frame.");
-      ws.send(
-        JSON.stringify({
-          type: "frame",
-          jpeg_b64: jpegB64,
-          client_ts: Date.now() / 1000,
-        })
+  function setEscalationState(state) {
+    escalationState = STATE_LABELS[state] ? state : "MONITORING";
+    alertActive = escalationState !== "MONITORING" && escalationState !== "RECOVERED";
+    stateChipEl.textContent = STATE_LABELS[escalationState];
+    stateChipEl.dataset.state =
+      escalationState === "MONITORING"
+        ? "monitoring"
+        : escalationState === "FALL_REVIEW"
+          ? "review"
+          : escalationState === "DISPATCHED"
+            ? "dispatched"
+            : escalationState === "RECOVERED"
+              ? "recovered"
+              : "alert";
+    stateValueEl.textContent = STATE_LABELS[escalationState];
+    stateBlockEl.dataset.state =
+      escalationState === "MONITORING"
+        ? "monitoring"
+        : escalationState === "FALL_REVIEW"
+          ? "review"
+          : escalationState === "RECOVERED"
+            ? "recovered"
+            : "alert";
+    liveBadgeEl.dataset.state = alertActive ? "alert" : running ? "on" : "off";
+    manualResponseEl.hidden = !(
+      escalationState === "VOICE_CHECK_1" || escalationState === "VOICE_ESCALATION"
+    );
+    renderBars();
+  }
+
+  function applyPrivacyMode(mode) {
+    privacyMode = mode === "CLOUD_ASSISTED" ? "CLOUD_ASSISTED" : "LOCAL_ONLY";
+    const cloud = privacyMode === "CLOUD_ASSISTED";
+    btnPrivacyLocal.classList.toggle("is-active", !cloud);
+    btnPrivacyCloud.classList.toggle("is-active", cloud);
+    btnPrivacyLocal.setAttribute("aria-pressed", String(!cloud));
+    btnPrivacyCloud.setAttribute("aria-pressed", String(cloud));
+    btnPrivacyCloud.dataset.mode = "cloud";
+
+    if (cloud) {
+      providerValueEl.textContent = "Cloud assist";
+      toast(
+        "Cloud assist is on. Only pose landmarks and motion features go to Gemini. Video stays on this device.",
+        "warn"
       );
-      renderDiagnostics();
+    } else {
+      providerValueEl.textContent = "Local only";
+    }
+    renderDiagnostics();
+  }
+
+  async function setPrivacyMode(mode, { notifyServer = true } = {}) {
+    const previous = privacyMode;
+    applyPrivacyMode(mode);
+    if (!notifyServer) return;
+    const result = await sendAction("set_privacy_mode", { mode: privacyMode });
+    if (result.status !== "SUCCESS") {
+      applyPrivacyMode(previous);
+      toast("The server did not confirm the privacy mode change.", "error");
+    }
+  }
+
+  function updateProviderReadout() {
+    if (privacyMode === "LOCAL_ONLY") {
+      providerValueEl.textContent = "Local only";
+      return;
+    }
+    const status = geminiProfile.status;
+    if (status === "SUCCESS") {
+      providerValueEl.textContent = `Gemini · ${geminiProfile.model || "configured"}`;
+    } else if (status === "IN_FLIGHT") {
+      providerValueEl.textContent = "Gemini · analysing";
+    } else if (status === "CONFIGURED_NOT_YET_VERIFIED" || status === "IDLE") {
+      providerValueEl.textContent = "Gemini · ready";
+    } else {
+      providerValueEl.textContent = `Cloud idle · ${status.toLowerCase().replace(/_/g, " ")}`;
+    }
+  }
+
+  function handleServerMessage(message) {
+    if (typeof message.seq === "number") {
+      if (message.seq <= lastServerSeq) return;
+      lastServerSeq = message.seq;
+    }
+    if (message.snapshot) storeSnapshot(message.snapshot);
+    switch (message.type) {
+      case "session_resumed": {
+        resuming = false;
+        if (typeof message.last_seq === "number") {
+          lastServerSeq = Math.max(lastServerSeq, message.last_seq);
+        }
+        if (message.snapshot) {
+          storeSnapshot(message.snapshot);
+          const scores = message.snapshot.latest_scores;
+          if (scores && Object.keys(scores).length) {
+            currentScores = Object.fromEntries(
+              CLASS_LABELS.map((label) => [label, Number(scores[label]) || 0])
+            );
+            scoresMode = "live";
+            renderBars();
+          }
+          simulationMode = Boolean(message.snapshot.simulation_mode);
+          cameraPaneEl.classList.toggle("is-simulating", simulationMode);
+          setEscalationState(message.snapshot.escalation_state || "MONITORING");
+        }
+        setConnection("online", "Connected");
+        toast("Session resumed after reconnect.");
+        break;
+      }
+
+      case "session_expired": {
+        resuming = false;
+        clearStoredSession();
+        lastServerSeq = 0;
+        toast("The previous session expired. Monitoring state was reset.", "warn");
+        send({ type: "session_start", session_id: sessionId });
+        break;
+      }
+
+      case "action_ack": {
+        resolveAction(message);
+        break;
+      }
+
+      case "session_status": {
+        if (message.session_id && !sessionId) sessionId = message.session_id;
+        serverModelReady = message.model_ready;
+        geminiProfile = {
+          status: message.gemini_status || geminiProfile.status,
+          model: message.gemini_model || geminiProfile.model,
+          error: geminiProfile.error,
+          errorCode: geminiProfile.errorCode,
+        };
+        if (message.privacy_mode && message.privacy_mode !== privacyMode) {
+          setPrivacyMode(message.privacy_mode, { notifyServer: false });
+        }
+        simulationMode = Boolean(message.simulation_mode);
+        cameraPaneEl.classList.toggle("is-simulating", simulationMode);
+        if (message.model_ready === false) {
+          setCameraStatus(
+            "BlazePose model is not ready on the server. Check /health and the models folder.",
+            "error"
+          );
+        }
+        setEscalationState(message.escalation_state || escalationState);
+        updateProviderReadout();
+        renderDiagnostics();
+        break;
+      }
+
+      case "telemetry_tick": {
+        metricTimeEl.textContent = formatTime(message.elapsed_sec);
+        metricFramesEl.textContent = formatFrames(message.frames);
+        metricCostEl.textContent = formatCost(message.cost_usd, message.cost_uncertain);
+        if (message.footer_text) footerTextEl.textContent = message.footer_text;
+        if (message.diagnostics) {
+          serverDiagnostics = message.diagnostics;
+          if (message.diagnostics.gemini?.status) {
+            geminiProfile.status = message.diagnostics.gemini.status;
+            geminiProfile.model = message.diagnostics.gemini.model || geminiProfile.model;
+            geminiProfile.error = message.diagnostics.gemini.error;
+            geminiProfile.errorCode = message.diagnostics.gemini.error_code;
+            updateProviderReadout();
+          }
+          renderDiagnostics();
+        }
+        break;
+      }
+
+      case "activity_result": {
+        applyActivityResult(message);
+        if (message.is_simulated) {
+          simulationMode = true;
+          cameraPaneEl.classList.add("is-simulating");
+          setNarrative(
+            "Simulated fall test. The classifier ran on synthetic landmarks. No real alert will be sent.",
+            false
+          );
+        } else if (scoresMode === "live") {
+          const fall = Number(currentScores["POSSIBLE FALL · REVIEW"] || 0);
+          const status = message.classifier_status;
+          if (status === "NO_PERSON") {
+            setNarrative("No person in view. Move into the frame to resume activity tracking.", true);
+          } else if (status === "WARMING_UP") {
+            setNarrative("Person detected. Collecting pose samples to classify activity.", true);
+          } else if (fall >= 45) {
+            setNarrative(
+              `Possible fall signal at ${fall.toFixed(1)}%. Reviewing the pose history.`,
+              false
+            );
+          } else if (!alertActive) {
+            setNarrative(
+              `Monitoring. ${DISPLAY_LABELS[message.dominant_activity] || "Activity"} with posture ${message.posture.toLowerCase()}.`,
+              true
+            );
+          }
+        }
+        break;
+      }
+
+      case "vlm_status": {
+        if (message.status) {
+          geminiProfile.status = message.status;
+          geminiProfile.model = message.model || geminiProfile.model;
+          geminiProfile.error = message.error || null;
+          geminiProfile.errorCode = message.error_code || null;
+          updateProviderReadout();
+        }
+        if (message.in_flight) {
+          setNarrative("Analysing pose history with Gemini.", true);
+        } else if (message.error) {
+          setNarrative(`Gemini analysis failed: ${message.error}`, false);
+          toast(`Gemini: ${message.error}`, "warn");
+        }
+        renderDiagnostics();
+        break;
+      }
+
+      case "vlm_result": {
+        if (message.scores && !message.is_simulated) {
+          currentScores = Object.fromEntries(
+            CLASS_LABELS.map((label) => [label, Number(message.scores[label]) || 0])
+          );
+          scoresMode = "live";
+          renderBars();
+        }
+        if (message.narrative && !message.is_simulated) {
+          setNarrative(message.narrative, false);
+        }
+        metricCostEl.textContent = formatCost(message.cost_usd, message.cost_uncertain);
+        break;
+      }
+
+      case "escalation_update": {
+        setEscalationState(message.state || "MONITORING");
+        if (message.countdown_sec !== null && message.countdown_sec !== undefined) {
+          setNarrative(
+            `Escalating in ${message.countdown_sec} seconds unless you answer.`,
+            false
+          );
+        }
+        if (message.dispatch_status) {
+          footerTextEl.textContent = `Alert delivery: ${message.dispatch_status}`;
+          if (message.dispatch_status === "SIMULATION_SUPPRESSED") {
+            setNarrative("Simulation complete. No external alert was sent.", false);
+            toast("Simulation complete. No alert was sent.", "warn");
+          } else if (message.dispatch_status === "NOT_CONFIGURED") {
+            setNarrative("No alert destination is configured. Nothing was sent.", false);
+            toast("No alert destination is configured.", "warn");
+          } else if (message.dispatch_status === "FAILED") {
+            setNarrative("Alert delivery failed. Check the server logs.", false);
+            toast("Alert delivery failed.", "error");
+          } else if (message.dispatch_status === "ACCEPTED_BY_PROVIDER") {
+            setNarrative("The alert provider accepted the alert.", false);
+          }
+        }
+        break;
+      }
+
+      case "voice_prompt": {
+        handleVoicePrompt(message.text, message.listen_sec);
+        break;
+      }
+
+      case "diagnostic_error": {
+        const area = String(message.area || "system").toUpperCase();
+        toast(`${area}: ${message.error}`, "error");
+        if (message.area === "vision") {
+          setCameraStatus(`Frame error: ${message.error}`, "error");
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------ pose
+  async function ensurePoseEngine() {
+    if (poseEngine && poseEngine.ready) return poseEngine;
+    poseEngineStatus = "loading";
+    voiceDiagnostics.pose_model_status = "loading";
+    publishClientDiagnostics();
+    try {
+      poseEngine = await createPoseEngine();
+      poseEngineStatus = "ready";
+      voiceDiagnostics.pose_model_status = "ready";
+      voiceDiagnostics.pose_delegate = poseEngine.delegate;
+      publishClientDiagnostics();
+      return poseEngine;
     } catch (error) {
-      setCameraStatus(`FRAME CAPTURE FAILED: ${String(error.message || error)}`, "error");
-      narrativeTextEl.textContent = "CAMERA FRAME CAPTURE FAILED. CHECK THE SELECTED CAMERA AND RESTART.";
-      narrativeTextEl.classList.remove("is-muted");
-      console.error("WatchLine frame capture failed:", error);
+      poseEngine = null;
+      poseEngineStatus = "failed";
+      voiceDiagnostics.pose_model_status = "failed";
+      publishClientDiagnostics();
+      throw new Error(`BlazePose failed to load: ${error.message || error}`);
+    }
+  }
+
+  function startSampleLoop() {
+    stopSampleLoop();
+    sampleTimer = setInterval(sampleOnce, FRAME_INTERVAL_MS);
+    sampleOnce();
+  }
+
+  function stopSampleLoop() {
+    if (sampleTimer) {
+      clearInterval(sampleTimer);
+      sampleTimer = null;
+    }
+    inferenceTimes = [];
+  }
+
+  async function sampleOnce() {
+    if (!running || inferenceBusy || !poseEngine || !poseEngine.ready) return;
+    if (!wsOpen() || videoEl.readyState < 2 || !videoEl.videoWidth) return;
+
+    inferenceBusy = true;
+    try {
+      const { landmarks, inferenceMs } = await poseEngine.detect(videoEl, performance.now());
+      const now = performance.now();
+      inferenceTimes.push(now);
+      while (inferenceTimes.length > 24) inferenceTimes.shift();
+      if (inferenceTimes.length > 1) {
+        const spanSec = Math.max(
+          0.001,
+          (inferenceTimes[inferenceTimes.length - 1] - inferenceTimes[0]) / 1000
+        );
+        voiceDiagnostics.inference_fps =
+          Math.round((inferenceTimes.length / spanSec) * 10) / 10;
+      }
+
+      voiceDiagnostics.inference_ms = Math.round(inferenceMs * 10) / 10;
+      voiceDiagnostics.landmark_count = landmarks.length;
+      voiceDiagnostics.camera_width = videoEl.videoWidth;
+      voiceDiagnostics.camera_height = videoEl.videoHeight;
+
+      send({
+        type: "pose_frame",
+        landmarks,
+        frame_width: videoEl.videoWidth,
+        frame_height: videoEl.videoHeight,
+        inference_ms: voiceDiagnostics.inference_ms,
+        t_client_ms: Date.now(),
+      });
+      samplesSent += 1;
+      if (samplesSent % 10 === 0) publishClientDiagnostics();
+    } catch (error) {
+      const now = Date.now();
+      if (now - lastInferenceErrorAt > 5000) {
+        lastInferenceErrorAt = now;
+        send({
+          type: "inference_error",
+          error: `BlazePose inference failed: ${error.message || error}`,
+        });
+      }
+    } finally {
+      inferenceBusy = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- camera
+  function applyCameraDisplayMode() {
+    cameraPaneEl.classList.toggle("is-cropped", !fullFrameToggleEl.checked);
+    framingGuideEl.hidden = !framingGuideToggleEl.checked || !running;
+  }
+
+  async function refreshCameraDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      cameraSelectEl.disabled = true;
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter((device) => device.kind === "videoinput");
+      const preferred = selectedCameraDeviceId || cameraSelectEl.value;
+      cameraSelectEl.innerHTML = "";
+      const defaultOption = document.createElement("option");
+      defaultOption.value = "";
+      defaultOption.textContent = "Default";
+      cameraSelectEl.appendChild(defaultOption);
+      cameras.forEach((device, index) => {
+        const option = document.createElement("option");
+        option.value = device.deviceId;
+        option.textContent = device.label || `Camera ${index + 1}`;
+        cameraSelectEl.appendChild(option);
+      });
+      cameraSelectEl.disabled = cameras.length === 0;
+      if (preferred && cameras.some((device) => device.deviceId === preferred)) {
+        cameraSelectEl.value = preferred;
+      } else if (preferred) {
+        selectedCameraDeviceId = "";
+        cameraSelectEl.value = "";
+        if (running) {
+          stopMonitoring("The selected camera disconnected.");
+        }
+      }
+    } catch (error) {
+      cameraSelectEl.disabled = true;
     }
   }
 
   function waitForVideoMetadata(video, timeoutMs = 10000) {
-    if (video.readyState >= 1 && video.videoWidth > 0 && video.videoHeight > 0) {
-      return Promise.resolve();
-    }
+    if (video.readyState >= 1 && video.videoWidth > 0) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      let timer;
+      let timer = null;
       const cleanup = () => {
         video.removeEventListener("loadedmetadata", onLoaded);
         video.removeEventListener("error", onError);
@@ -751,55 +1256,39 @@
       video.addEventListener("error", onError, { once: true });
       timer = setTimeout(() => {
         cleanup();
-        reject(new Error("Camera started but did not provide video frames. Check the camera connection."));
+        reject(new Error("Camera started but did not provide frames."));
       }, timeoutMs);
     });
   }
 
-  async function requestCameraStream() {
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-      throw new Error("Camera access is unavailable. Open WatchLine on localhost or HTTPS in a supported browser.");
+  function requestCameraStream() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error(
+        "Camera access needs localhost or HTTPS in a supported browser (Chrome or Edge)."
+      );
     }
-
-    const videoConstraints = {
-      width: { ideal: 1280 },
-      height: { ideal: 720 },
-      frameRate: { ideal: 30, max: 30 },
+    const constraints = {
+      video: {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 30, max: 30 },
+      },
+      audio: false,
     };
     if (selectedCameraDeviceId) {
-      videoConstraints.deviceId = { exact: selectedCameraDeviceId };
+      constraints.video.deviceId = { exact: selectedCameraDeviceId };
     }
-
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        video: videoConstraints,
-        audio: true,
-      });
-    } catch (audioError) {
-      // Keep camera monitoring available when microphone permission is denied.
-      // SpeechRecognition will then report whether voice input is actually usable.
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraints,
-          audio: false,
-        });
-        voiceDiagnostics.microphone_permission =
-          `unavailable: ${audioError.name || "audio permission or device"}`;
-        return stream;
-      } catch (videoError) {
-        throw videoError;
-      }
-    }
+    return navigator.mediaDevices.getUserMedia(constraints);
   }
 
   async function startMonitoring() {
-    if (running) return;
-    if (simulationMode) {
-      setCameraStatus("SIMULATION MODE IS ACTIVE. PRESS RESET BEFORE STARTING LIVE MONITORING.", "error");
-      return;
-    }
+    if (running || starting) return;
+    starting = true;
+    btnStartStop.setAttribute("aria-busy", "true");
+    btnStartStop.disabled = true;
+    setCameraStatus("Requesting camera access…", "idle");
+    setNarrative("Starting camera and loading BlazePose.", true);
 
-    setCameraStatus("REQUESTING CAMERA ACCESS…");
     try {
       mediaStream = await requestCameraStream();
       const videoTracks = mediaStream.getVideoTracks();
@@ -811,51 +1300,50 @@
       await waitForVideoMetadata(videoEl);
       await videoEl.play();
 
-      const settings = activeCameraTrack.getSettings ? activeCameraTrack.getSettings() : {};
-      voiceDiagnostics.microphone_permission =
-        mediaStream.getAudioTracks().length > 0
-          ? "granted"
-          : (voiceDiagnostics.microphone_permission.startsWith("unavailable")
-              ? voiceDiagnostics.microphone_permission
-              : "no audio track");
-      voiceDiagnostics.camera_width = videoEl.videoWidth || settings.width || null;
-      voiceDiagnostics.camera_height = videoEl.videoHeight || settings.height || null;
-      updateCameraDimensions();
-
-      if (activeCameraTrackEndedHandler) {
-        activeCameraTrack.removeEventListener("ended", activeCameraTrackEndedHandler);
-      }
-      activeCameraTrackEndedHandler = () => {
-        if (!running) return;
-        stopMonitoring();
-        setCameraStatus("CAMERA DISCONNECTED OR STOPPED. RECONNECT IT AND PRESS START.", "error");
-      };
-      activeCameraTrack.addEventListener("ended", activeCameraTrackEndedHandler, { once: true });
-
       running = true;
-      btnStartStop.textContent = "STOP";
+      cameraPaneEl.classList.add("is-live");
+      stageEmptyEl.hidden = true;
+      liveBadgeEl.dataset.state = "on";
+      framingGuideEl.hidden = !framingGuideToggleEl.checked;
+
+      await ensurePoseEngine();
+
+      cameraChipEl.textContent = "Pose ready";
+      cameraChipEl.dataset.state = "ok";
+      micChipEl.textContent = SpeechRecognitionCtor ? "Voice ready" : "Voice unsupported";
+      micChipEl.dataset.state = SpeechRecognitionCtor ? "ok" : "warn";
+
+      trackEndedHandler = () => {
+        if (!running) return;
+        stopMonitoring("Camera disconnected or stopped.");
+      };
+      activeCameraTrack.addEventListener("ended", trackEndedHandler, { once: true });
+
+      btnStartStop.textContent = "Stop monitoring";
       btnStartStop.classList.add("is-active");
       btnStartStop.setAttribute("aria-pressed", "true");
-      narrativeTextEl.textContent = "LOCAL CAMERA CONNECTED. WAITING FOR ACTIVITY ANALYSIS...";
-      narrativeTextEl.classList.add("is-muted");
-      setCameraStatus(
-        `LIVE CAMERA ${voiceDiagnostics.camera_width}×${voiceDiagnostics.camera_height} · ${fullFrameToggleEl.checked ? "FULL FRAME" : "CROPPED"} · KEEP YOUR WHOLE BODY IN VIEW. MOVE THE CAMERA FARTHER BACK OR USE A WIDER-ANGLE CAMERA IF NEEDED.`,
-        "active"
-      );
+      if (!simulationMode) btnSimFall.disabled = false;
 
-      await refreshCameraDevices();
-      if (!running) return;
-      publishClientDiagnostics();
-      if (!SpeechRecognitionCtor) {
-        showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. CAMERA ANALYSIS CAN STILL RUN.`);
-      } else if (voiceDiagnostics.microphone_permission !== "granted") {
-        showCaption("MICROPHONE ACCESS IS UNAVAILABLE. CAMERA ANALYSIS WILL RUN WITHOUT VOICE RESPONSES.");
-      }
+      setCameraStatus("Live. Keep your whole body in view.", "active");
+      setNarrative("Camera live. Collecting pose samples to classify activity.", true);
+      setEscalationState("MONITORING");
 
+      sessionId = createSessionId();
+      clearStoredSession();
+      lastServerSeq = 0;
+      reconnectAttempts = 0;
       connectWebSocket();
-      if (sampleTimer) clearInterval(sampleTimer);
-      sampleTimer = setInterval(captureAndSendFrame, FRAME_INTERVAL_MS);
-      captureAndSendFrame();
+      publishClientDiagnostics();
+
+      startSampleLoop();
+      await refreshCameraDevices();
+
+      if (!SpeechRecognitionCtor) {
+        toast(
+          `${browserName} does not support speech recognition. The typed answer fallback will be used.`,
+          "warn"
+        );
+      }
     } catch (error) {
       if (mediaStream) {
         mediaStream.getTracks().forEach((track) => track.stop());
@@ -863,53 +1351,72 @@
       }
       videoEl.srcObject = null;
       activeCameraTrack = null;
-      voiceDiagnostics.microphone_permission =
-        error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError")
-          ? "denied"
-          : voiceDiagnostics.microphone_permission;
-      const message = cameraFraming.cameraErrorMessage(error);
+      running = false;
+      cameraPaneEl.classList.remove("is-live");
+      stageEmptyEl.hidden = false;
+      liveBadgeEl.dataset.state = "off";
+      const message = cameraFraming?.cameraErrorMessage(error) || String(error.message || error);
       setCameraStatus(message, "error");
-      narrativeTextEl.textContent = message.toUpperCase();
-      narrativeTextEl.classList.remove("is-muted");
-      publishClientDiagnostics();
-      console.error("WatchLine camera startup failed:", error);
-      return;
+      setNarrative(message, false);
+      toast(message, "error");
+    } finally {
+      starting = false;
+      btnStartStop.disabled = false;
+      btnStartStop.setAttribute("aria-busy", "false");
     }
   }
 
-  function stopMonitoring() {
+  function stopMonitoring(reason = null) {
     running = false;
-    btnStartStop.textContent = "START";
-    btnStartStop.classList.remove("is-active");
-    btnStartStop.setAttribute("aria-pressed", "false");
-
-    if (sampleTimer) {
-      clearInterval(sampleTimer);
-      sampleTimer = null;
-    }
+    stopSampleLoop();
+    stopAllVoice();
     if (reconnectTimerId) {
       clearTimeout(reconnectTimerId);
       reconnectTimerId = null;
     }
-    if (activeCameraTrack && activeCameraTrackEndedHandler) {
-      activeCameraTrack.removeEventListener("ended", activeCameraTrackEndedHandler);
+    if (activeCameraTrack && trackEndedHandler) {
+      activeCameraTrack.removeEventListener("ended", trackEndedHandler);
     }
-    activeCameraTrackEndedHandler = null;
     activeCameraTrack = null;
+    trackEndedHandler = null;
     if (mediaStream) {
       mediaStream.getTracks().forEach((track) => track.stop());
       mediaStream = null;
     }
     videoEl.srcObject = null;
-    stopAllVoice();
+    cameraPaneEl.classList.remove("is-live");
+    stageEmptyEl.hidden = false;
+    framingGuideEl.hidden = true;
+    liveBadgeEl.dataset.state = "off";
+    cameraChipEl.textContent = "Camera off";
+    cameraChipEl.dataset.state = "";
+    micChipEl.textContent = "Mic idle";
+    micChipEl.dataset.state = "";
+
+    btnStartStop.textContent = "Start monitoring";
+    btnStartStop.classList.remove("is-active");
+    btnStartStop.setAttribute("aria-pressed", "false");
+
     if (ws) {
       const socket = ws;
-      ws = null;
-      socket.close();
+      const closeSocket = () => {
+        if (ws === socket) ws = null;
+        try {
+          socket.close();
+        } catch (error) {
+          // ignore
+        }
+      };
+      sendAction("session_stop", {}, { timeoutMs: 2000 }).finally(closeSocket);
     }
-    if (!simulationMode) setCameraStatus("MONITORING STOPPED · CAMERA RELEASED");
+    clearStoredSession();
+    setConnection("offline", "Offline");
+    setEscalationState("MONITORING");
+    setCameraStatus(reason || "Monitoring stopped. Camera released.", reason ? "error" : "idle");
+    if (reason) setNarrative(reason, false);
   }
 
+  // --------------------------------------------------------------- controls
   btnStartStop.addEventListener("click", () => {
     if (running) {
       stopMonitoring();
@@ -918,63 +1425,67 @@
     }
   });
 
-  btnSimFall.addEventListener("click", () => {
+  btnSimFall.addEventListener("click", async () => {
+    if (!wsOpen()) connectWebSocket();
+    setButtonBusy(btnSimFall, true, "Starting…");
+    const result = await sendAction("simulate_fall");
+    setButtonBusy(btnSimFall, false);
+    if (result.status !== "SUCCESS") {
+      toast(
+        result.detail === "OFFLINE"
+          ? "The server is not reachable. Start the app and try again."
+          : "The server did not confirm the simulation.",
+        "error"
+      );
+      return;
+    }
     simulationMode = true;
-    setCameraStatus("SIMULATION MODE · NO EXTERNAL WEBHOOK OR SMS WILL BE SENT. PRESS RESET TO EXIT.", "error");
-    if (running) {
-      narrativeTextEl.textContent = "SIMULATED FALL TEST REQUESTED. LIVE CAMERA SAMPLING CONTINUES; ALERT DELIVERY IS SUPPRESSED.";
-      narrativeTextEl.classList.remove("is-muted");
-    } else {
-      narrativeTextEl.textContent = "SIMULATED FALL TEST · NO CAMERA OR EXTERNAL ALERT IS REQUIRED.";
-      narrativeTextEl.classList.remove("is-muted");
-    }
-    connectWebSocket();
-    const sendSim = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "simulate_fall" }));
-      }
-    };
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendSim();
-    } else if (ws && ws.readyState === WebSocket.CONNECTING) {
-      ws.addEventListener("open", sendSim, { once: true });
-    } else {
-      setCameraStatus("SIMULATION COULD NOT CONNECT TO THE SERVER. CHECK THAT WATCHLINE IS RUNNING.", "error");
-    }
+    cameraPaneEl.classList.add("is-simulating");
+    setNarrative("Simulated fall test running. No real alert will be sent.", false);
+    toast("Running a simulated fall through the real classifier.", "warn");
   });
 
-  btnReset.addEventListener("click", () => {
+  btnReset.addEventListener("click", async () => {
     stopAllVoice();
+    setButtonBusy(btnReset, true, "Resetting…");
+    const result = await sendAction("reset");
+    setButtonBusy(btnReset, false);
+    if (result.status !== "SUCCESS") {
+      toast("The server did not confirm the reset. Try again.", "error");
+      return;
+    }
+    clearStoredSession();
     simulationMode = false;
-    hasNarrative = false;
-    confidenceSource = "unavailable";
-    escalationState = "MONITORING";
-    alertActive = false;
-    narrativeTextEl.textContent = running ? "LOCAL CAMERA CONNECTED. WAITING FOR ACTIVITY ANALYSIS..." : "AWAITING CAMERA STREAM...";
-    narrativeTextEl.classList.add("is-muted");
-    metricTimeEl.textContent = "000 S";
+    cameraPaneEl.classList.remove("is-simulating");
+    scoresMode = "pending";
+    currentScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0]));
+    renderBars();
+    metricTimeEl.textContent = "000 s";
     metricFramesEl.textContent = "0000";
-    metricCostEl.textContent = "$0.000000";
-    footerTextEl.textContent = "SYSTEM RESET / 0 MS";
+    metricCostEl.textContent = "0.000000";
+    footerTextEl.textContent = "System reset / 0 ms";
+    dominantValueEl.textContent = "—";
+    postureValueEl.textContent = "—";
+    classifierChipEl.textContent = "Waiting";
+    classifierChipEl.dataset.state = "waiting";
     serverDiagnostics = null;
+    setEscalationState("MONITORING");
+    setNarrative(
+      running ? "Camera live. Collecting pose samples." : "Ready. Press Start monitoring.",
+      true
+    );
+    setCameraStatus(running ? "Live. Session reset." : "Session reset. Ready to start.", running ? "active" : "idle");
+    toast("Session reset.");
+  });
 
-    const resetScores = Object.fromEntries(CLASS_LABELS.map((label) => [label, 0.0]));
-    renderBars(resetScores);
-    setCameraStatus(running ? "LIVE MONITORING · SESSION RESET" : "SESSION RESET · READY TO START", running ? "active" : "idle");
-
-    const sendReset = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "reset" }));
-        publishClientDiagnostics();
-      }
-    };
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      sendReset();
-    } else {
-      connectWebSocket();
-      if (ws && ws.readyState === WebSocket.CONNECTING) {
-        ws.addEventListener("open", sendReset, { once: true });
-      }
+  btnPrivacyLocal.addEventListener("click", () => setPrivacyMode("LOCAL_ONLY"));
+  btnPrivacyCloud.addEventListener("click", () => {
+    setPrivacyMode("CLOUD_ASSISTED");
+    if (geminiProfile.status === "UNCONFIGURED" || geminiProfile.status === "DISABLED") {
+      toast(
+        "Cloud assist is on, but Gemini is not configured on the server. Local classification continues.",
+        "warn"
+      );
     }
   });
 
@@ -982,13 +1493,14 @@
     applyCameraDisplayMode();
     setCameraStatus(
       fullFrameToggleEl.checked
-        ? "FULL FRAME: NO CROP. USE GUIDE AND MOVE THE CAMERA FARTHER BACK IF YOUR BODY DOES NOT FIT."
-        : "CROPPED CAPTURE: CAMERA INPUT IS CENTER-CROPPED TO THE 16:9 PROCESSING FRAME.",
+        ? "Full frame: no crop."
+        : "Cropped capture: the preview is cropped to fill the frame.",
       "idle"
     );
   });
 
   framingGuideToggleEl.addEventListener("change", applyCameraDisplayMode);
+
   cameraSelectEl.addEventListener("change", async () => {
     selectedCameraDeviceId = cameraSelectEl.value;
     if (running) {
@@ -997,18 +1509,66 @@
     }
   });
 
-  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-    navigator.mediaDevices.addEventListener("devicechange", () => {
-      refreshCameraDevices();
-    });
-  }
-  applyCameraDisplayMode();
-  refreshCameraDevices();
-  window.addEventListener("pagehide", stopMonitoring, { once: true });
-  setCameraStatus(
-    "CAMERA NOT STARTED · ALLOW ACCESS TO BEGIN. KEEP HEAD, HANDS AND FEET VISIBLE; MOVE CAMERA BACK OR USE WIDER ANGLE IF NEEDED."
-  );
+  btnFullscreen.addEventListener("click", async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await cameraPaneEl.requestFullscreen();
+      }
+    } catch (error) {
+      toast("Fullscreen is not available in this browser.", "warn");
+    }
+  });
 
+  function sendManualResponse() {
+    const text = manualInputEl.value.trim();
+    if (!text) return;
+    if (!wsOpen()) {
+      toast("The server is not connected.", "error");
+      return;
+    }
+    voiceDiagnostics.last_transcript = text;
+    voiceDiagnostics.microphone_permission =
+      voiceDiagnostics.microphone_permission === "granted"
+        ? "granted"
+        : "manual input";
+    showCaption(text, 3000);
+    send({ type: "manual_response", transcript: text });
+    manualInputEl.value = "";
+    publishClientDiagnostics();
+  }
+
+  btnManualSend.addEventListener("click", sendManualResponse);
+  manualInputEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") sendManualResponse();
+  });
+
+  document.querySelectorAll(".diagnostics").forEach((node) => {
+    node.addEventListener("toggle", renderDiagnostics);
+  });
+
+  if (navigator.mediaDevices?.addEventListener) {
+    navigator.mediaDevices.addEventListener("devicechange", refreshCameraDevices);
+  }
+
+  window.addEventListener("pagehide", () => {
+    stopSampleLoop();
+    stopAllVoice();
+    if (poseEngine) poseEngine.close();
+  });
+
+  window.addEventListener("resize", () => renderBars());
+
+  // ------------------------------------------------------------------- init
   initBarRows();
+  setEscalationState("MONITORING");
+  setPrivacyMode(privacyMode, { notifyServer: false });
+  applyCameraDisplayMode();
   renderDiagnostics();
+  setCameraStatus(
+    "Camera not started. Allow access to begin. BlazePose runs in this browser.",
+    "idle"
+  );
+  refreshCameraDevices();
 })();

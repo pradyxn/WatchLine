@@ -1,15 +1,17 @@
 import asyncio
 import unittest
-from unittest.mock import AsyncMock
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from backend.config import Settings
 from backend.escalation import (
     STATE_DISPATCHED,
     STATE_FALL_REVIEW,
     STATE_MONITORING,
+    STATE_RECOVERED,
     STATE_VOICE_CHECK_1,
     STATE_VOICE_ESCALATION,
+    TARGET_EMERGENCY,
+    TARGET_FAMILY,
     EscalationManager,
 )
 
@@ -28,7 +30,6 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
             settings=Settings(),
             emit_callback=emit,
             request_vlm_callback=request_vlm,
-            snapshot_provider=lambda: None,
         )
         return manager, events
 
@@ -56,7 +57,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         manager._dispatch_emergency_alerts = wait_for_cancel
-        await manager._enter_dispatched()
+        await manager._enter_dispatched(TARGET_EMERGENCY)
         dispatch_task = manager._dispatch_task
         await started.wait()
         self.assertEqual(manager.state, STATE_DISPATCHED)
@@ -68,17 +69,19 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_cancels_and_awaits_all_background_tasks(self):
         manager, events = self.create_manager()
-        started = [asyncio.Event() for _ in range(3)]
+        started = [asyncio.Event() for _ in range(4)]
 
         async def wait_for_cancel(event):
             event.set()
             await asyncio.Event().wait()
 
-        tasks = [
-            asyncio.create_task(wait_for_cancel(event))
-            for event in started
-        ]
-        manager._review_task, manager._escalation_task, manager._dispatch_task = tasks
+        tasks = [asyncio.create_task(wait_for_cancel(event)) for event in started]
+        (
+            manager._review_task,
+            manager._escalation_task,
+            manager._dispatch_task,
+            manager._recovery_task,
+        ) = tasks
         await asyncio.gather(*(event.wait() for event in started))
 
         await manager.close()
@@ -98,7 +101,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         manager.latest_narrative = "SIMULATED FALL"
 
         with patch("backend.escalation.httpx.AsyncClient") as client:
-            await manager._enter_dispatched()
+            await manager._enter_dispatched(TARGET_EMERGENCY)
             await manager._dispatch_task
             client.assert_not_called()
 
@@ -117,9 +120,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         manager, events = self.create_manager()
         manager.simulation_mode = True
         await manager.on_vlm_result(
-            {"POSSIBLE FALL · REVIEW": 80.0},
-            "SIMULATED FALL",
-            now_mono=1.0,
+            {"POSSIBLE FALL · REVIEW": 80.0}, "SIMULATED FALL", now_mono=1.0
         )
         self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
 
@@ -208,11 +209,12 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current.cancelling(), 0)
         await manager.close()
 
-    async def test_webhook_success_is_reported_only_after_provider_accepts(self):
-        manager, events = self.create_manager()
+    async def test_webhook_payload_contains_no_camera_snapshot(self):
+        manager, _events = self.create_manager()
         manager.settings.alert_webhook_url = "https://example.invalid/webhook"
         manager.latest_scores = {"POSSIBLE FALL · REVIEW": 88.0}
         manager.latest_narrative = "TEST PAYLOAD"
+        captured = {}
 
         class Response:
             def raise_for_status(self):
@@ -220,7 +222,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
 
         class Client:
             def __init__(self, *args, **kwargs):
-                self.post_calls = []
+                pass
 
             async def __aenter__(self):
                 return self
@@ -229,20 +231,25 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, url, json):
-                self.post_calls.append((url, json))
+                captured.update(json)
                 return Response()
 
         with patch("backend.escalation.httpx.AsyncClient", Client):
             await manager._dispatch_emergency_alerts()
 
+        self.assertEqual(set(captured), {
+            "timestamp",
+            "narrative_summary",
+            "confidence",
+            "target",
+            "source",
+        })
         self.assertEqual(manager.last_dispatch_status, "ACCEPTED_BY_PROVIDER")
-        self.assertEqual(events[-1].dispatch_status, "ACCEPTED_BY_PROVIDER")
         await manager.close()
 
     async def test_timeout_dispatch_and_recovery_transitions(self):
         manager, _events = self.create_manager()
-        scores = {"POSSIBLE FALL · REVIEW": 80.0}
-        await manager.on_vlm_result(scores, "POSSIBLE FALL", now_mono=1.0)
+        await manager.on_vlm_result({"POSSIBLE FALL · REVIEW": 80.0}, "FALL", now_mono=1.0)
         self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
 
         await manager.on_voice_timeout()
@@ -259,6 +266,7 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         await manager.on_voice_result("call 911", is_final=True, now_mono=2.0)
         await started.wait()
         self.assertEqual(manager.state, STATE_DISPATCHED)
+        self.assertEqual(manager.last_dispatch_target, TARGET_EMERGENCY)
 
         await manager.on_vlm_result(
             {
@@ -270,7 +278,66 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
             "NOW UPRIGHT",
             now_mono=3.0,
         )
+        self.assertEqual(manager.state, STATE_RECOVERED)
+        await manager.reset()
         self.assertEqual(manager.state, STATE_MONITORING)
+
+    async def test_family_request_does_not_contact_emergency_services(self):
+        manager, _events = self.create_manager()
+        await manager.on_vlm_result({"POSSIBLE FALL · REVIEW": 80.0}, "FALL", now_mono=1.0)
+        await manager.on_voice_timeout()
+        self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+
+        started = asyncio.Event()
+
+        async def wait_for_cancel():
+            started.set()
+            await asyncio.Event().wait()
+
+        manager._dispatch_emergency_alerts = wait_for_cancel
+        await manager.on_voice_result("please alert my family", is_final=True, now_mono=2.0)
+        await started.wait()
+
+        self.assertEqual(manager.state, STATE_DISPATCHED)
+        self.assertEqual(manager.last_dispatch_target, TARGET_FAMILY)
+        await manager.close()
+
+    async def test_emergency_request_targets_emergency_services(self):
+        manager, _events = self.create_manager()
+        await manager.on_vlm_result({"POSSIBLE FALL · REVIEW": 80.0}, "FALL", now_mono=1.0)
+        await manager.on_voice_timeout()
+        self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+
+        started = asyncio.Event()
+
+        async def wait_for_cancel():
+            started.set()
+            await asyncio.Event().wait()
+
+        manager._dispatch_emergency_alerts = wait_for_cancel
+        await manager.on_voice_result("I am hurt, help me", is_final=True, now_mono=2.0)
+        await started.wait()
+
+        self.assertEqual(manager.last_dispatch_target, TARGET_EMERGENCY)
+        await manager.close()
+
+    async def test_cancel_in_escalation_returns_to_monitoring(self):
+        manager, _events = self.create_manager()
+        await manager.on_vlm_result({"POSSIBLE FALL · REVIEW": 80.0}, "FALL", now_mono=1.0)
+        await manager.on_voice_timeout()
+        self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+
+        await manager.on_voice_result("cancel", is_final=True, now_mono=2.0)
+        self.assertEqual(manager.state, STATE_MONITORING)
+        await manager.reset()
+
+    async def test_two_consecutive_reviews_trigger_voice_check(self):
+        manager, _events = self.create_manager()
+        scores = {"POSSIBLE FALL · REVIEW": 50.0}
+        await manager.on_vlm_result(scores, "REVIEW 1", now_mono=1.0)
+        self.assertEqual(manager.state, STATE_FALL_REVIEW)
+        await manager.on_vlm_result(scores, "REVIEW 2", now_mono=2.0)
+        self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
         await manager.reset()
 
 

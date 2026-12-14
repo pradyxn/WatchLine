@@ -1,5 +1,4 @@
 import json
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -8,18 +7,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class VercelDeploymentConfigTests(unittest.TestCase):
-    def test_custom_fastapi_entrypoint_is_declared(self):
-        with (ROOT / "pyproject.toml").open("rb") as handle:
-            config = tomllib.load(handle)
-        self.assertEqual(config["tool"]["vercel"]["entrypoint"], "backend.main:app")
+    def test_fastapi_entrypoint_exists(self):
+        entrypoint = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("from backend.main import app", entrypoint)
 
-    def test_vercel_uses_the_headless_install_script(self):
+    def test_vercel_function_configuration(self):
         config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["installCommand"], "bash scripts/install-vercel.sh")
-        script = (ROOT / "scripts" / "install-vercel.sh").read_text(encoding="utf-8")
-        self.assertIn("opencv-contrib-python-headless==4.10.0.84", script)
-        self.assertIn("mediapipe.tasks", script)
-        self.assertTrue((ROOT / "vercel-overrides.txt").is_file())
+        self.assertTrue(config["fluid"])
+        function = config["functions"]["app.py"]
+        self.assertEqual(function["maxDuration"], 300)
+        self.assertIn("static/**", function["includeFiles"])
+        self.assertIn("models/pose_landmarker_lite.task", function["includeFiles"])
+
+    def test_headless_opencv_override_is_present(self):
+        overrides = (ROOT / "vercel-overrides.txt").read_text(encoding="utf-8")
+        self.assertIn("opencv-contrib-python", overrides)
+        self.assertTrue((ROOT / "scripts" / "install-vercel.sh").is_file())
 
     def test_supported_vercel_python_version_is_pinned(self):
         self.assertEqual(

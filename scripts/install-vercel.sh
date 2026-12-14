@@ -7,9 +7,16 @@ python -m pip install --no-cache-dir -r requirements.txt
 
 # MediaPipe declares the GUI-enabled OpenCV wheel as a dependency. Vercel's
 # serverless Linux runtime does not provide libGL, and WatchLine never opens
-# native OpenCV windows. Replace it with the equivalent contrib/headless wheel.
-python -m pip uninstall -y opencv-contrib-python
-python -m pip install --no-cache-dir --no-deps opencv-contrib-python-headless==4.10.0.84
+# native OpenCV windows. Remove every OpenCV wheel variant, then force the
+# headless build into place and verify it. A plain uninstall can delete shared
+# cv2 files, so the reinstall must not be skipped.
+python -m pip uninstall -y \
+  opencv-contrib-python \
+  opencv-contrib-python-headless \
+  opencv-python \
+  opencv-python-headless
+python -m pip install --no-cache-dir --force-reinstall --no-deps \
+  opencv-contrib-python-headless==4.10.0.84
 
 # Fail the build if the runtime selected the wrong wheel or the Tasks API cannot
 # be imported. Do not read or print any environment variables or credentials.

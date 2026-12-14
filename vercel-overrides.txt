@@ -1,1 +1,1 @@
-# No Vercel-specific Python dependency overrides.
+opencv-contrib-python; python_version < '0'
