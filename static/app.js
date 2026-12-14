@@ -65,9 +65,11 @@ import {
       : /Chrome\//i.test(navigator.userAgent)
         ? "Chrome"
         : "Other";
+  const browserSpeechRecognitionUsable = SpeechRecognitionCtor !== null && browserName !== "Opera";
+
   const voiceDiagnostics = {
     browser: browserName,
-    speech_recognition_supported: SpeechRecognitionCtor !== null,
+    speech_recognition_supported: browserSpeechRecognitionUsable,
     speech_synthesis_supported: speechSynthesisSupported,
     microphone_permission: "not requested",
     tts_status: "idle",
@@ -316,13 +318,18 @@ import {
   }
 
   async function startWhisperFallback(attemptId) {
+    if (whisperRecorder && whisperRecorder.state !== "inactive") return;
+    if (listenTimeoutId) {
+      listenDeadlineAt = Math.max(listenDeadlineAt, Date.now() + 6000);
+      scheduleVoiceTimeout();
+    }
     if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
       voiceResponseControlsEl.hidden = false;
       voiceResponseStatusEl.textContent = "VOICE RECOGNITION UNAVAILABLE. USE THE RESPONSE BUTTONS.";
       return;
     }
     try {
-      setVoiceDiagnostics({ stt_status: "starting Groq Whisper fallback" });
+      setVoiceDiagnostics({ stt_status: "starting Whisper fallback" });
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false,
@@ -342,7 +349,7 @@ import {
         if (event.data && event.data.size) whisperChunks.push(event.data);
       };
       recorder.onerror = () => {
-        setVoiceDiagnostics({ stt_status: "Groq Whisper audio capture failed" });
+        setVoiceDiagnostics({ stt_status: "Whisper audio capture failed" });
         stopWhisperCapture();
       };
       recorder.onstop = async () => {
@@ -355,14 +362,14 @@ import {
         try {
           const form = new FormData();
           form.append("file", blob, "voice-checkin.webm");
-          setVoiceDiagnostics({ stt_status: "transcribing with Groq Whisper" });
+          setVoiceDiagnostics({ stt_status: "transcribing voice response" });
           const response = await fetch("/api/transcribe", { method: "POST", body: form });
           const payload = await response.json();
           if (!response.ok) throw new Error(payload.detail || ("HTTP " + response.status));
           const transcript = String(payload.transcript || "").trim();
           if (transcript && attemptId === listenAttemptId && !voiceHandled) {
             showCaption(transcript);
-            submitVoiceIntent(transcript, "Groq Whisper");
+            submitVoiceIntent(transcript, `${String(payload.provider || "WHISPER").toUpperCase()} WHISPER`);
           } else {
             setVoiceDiagnostics({ stt_status: "Whisper returned no transcript" });
             voiceResponseControlsEl.hidden = false;
@@ -383,7 +390,7 @@ import {
       whisperStopTimer = setTimeout(() => {
         whisperStopTimer = null;
         if (recorder.state !== "inactive") recorder.stop();
-      }, Math.min(2500, remaining));
+      }, Math.min(4000, remaining));
     } catch (error) {
       const name = error && error.name ? error.name : "WhisperCaptureError";
       setVoiceDiagnostics({ stt_status: "Whisper microphone capture failed", last_recognition_error: name });
@@ -436,6 +443,11 @@ import {
     showCaption(null);
   }
 
+  function scheduleVoiceTimeout() {
+    if (listenTimeoutId) clearTimeout(listenTimeoutId);
+    scheduleVoiceTimeout();
+  }
+
   function startListening(listenSec, existingDeadlineAt = null) {
     stopListening();
     const attemptId = listenAttemptId;
@@ -461,15 +473,15 @@ import {
       if (voiceSessionActive) sendServerCommand("voice_timeout");
     }, Math.max(0, listenDeadlineAt - Date.now()));
 
-    if (!SpeechRecognitionCtor) {
+    if (!browserSpeechRecognitionUsable) {
       setVoiceDiagnostics({
         stt_status: "unsupported",
         last_recognition_error: `SpeechRecognition is unavailable in ${browserName}; use the response buttons or Chrome/Edge.`,
       });
       voiceResponseControlsEl.hidden = false;
       voiceResponseStatusEl.textContent =
-        "BROWSER SPEECH RECOGNITION UNAVAILABLE. TRYING GROQ WHISPER; USE BUTTONS IF TRANSCRIPTION FAILS.";
-      showCaption("BROWSER SPEECH RECOGNITION UNAVAILABLE. TRYING GROQ WHISPER.");
+        "BROWSER SPEECH RECOGNITION UNAVAILABLE OR UNRELIABLE. TRYING WHISPER; USE BUTTONS IF TRANSCRIPTION FAILS.";
+      showCaption("BROWSER SPEECH RECOGNITION UNAVAILABLE OR UNRELIABLE. TRYING WHISPER.");
       startWhisperFallback(attemptId);
       return;
     }
@@ -570,7 +582,7 @@ import {
           last_recognition_error: String(error.message || error),
         });
         voiceResponseControlsEl.hidden = false;
-        voiceResponseStatusEl.textContent = "BROWSER SPEECH INPUT FAILED. TRYING GROQ WHISPER.";
+        voiceResponseStatusEl.textContent = "BROWSER SPEECH INPUT FAILED. TRYING WHISPER.";
         showCaption("SPEECH RECOGNITION FAILED: " + String(error.message || error).toUpperCase());
         startWhisperFallback(attemptId);
       }
@@ -904,7 +916,7 @@ import {
           [ "VOICE_CHECK_1", "VOICE_ESCALATION" ].includes(escalationState);
         voiceResponseControlsEl.hidden = !voiceSessionActive;
         if (voiceSessionActive) {
-          voiceResponseStatusEl.textContent = SpeechRecognitionCtor
+          voiceResponseStatusEl.textContent = browserSpeechRecognitionUsable
             ? "LISTENING WILL START AFTER THE PROMPT. YOU CAN ALSO USE THESE RESPONSE BUTTONS."
             : "SPEECH RECOGNITION IS UNAVAILABLE. USE A RESPONSE BUTTON BELOW.";
         }
@@ -1105,7 +1117,7 @@ import {
     publishClientDiagnostics();
 
     if (!SpeechRecognitionCtor) {
-      showCaption(`SPEECH RECOGNITION IS UNAVAILABLE IN ${browserName.toUpperCase()}. USE CHROME OR EDGE.`);
+      showCaption(`SPEECH RECOGNITION IS NOT USED IN ${browserName.toUpperCase()}. WHISPER FALLBACK WILL BE ATTEMPTED.`);
     }
 
     connectWebSocket();

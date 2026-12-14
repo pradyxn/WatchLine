@@ -1,7 +1,7 @@
 import base64
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import cv2
 import numpy as np
@@ -50,6 +50,52 @@ class ApplicationIntegrationTests(unittest.TestCase):
                 self.assertEqual(details["mediapipe_status"], "ready", details)
                 self.assertTrue(details["model_ready"], details)
                 self.assertIn(details["gemini_status"], {"DISABLED", "UNCONFIGURED"})
+
+    def test_cloudflare_whisper_transcription_uses_free_tier_guard(self):
+        safe_settings = Settings(
+            _env_file=None,
+            gemini_enabled=False,
+            cloudflare_account_id="test-account",
+            cloudflare_api_token="test-token",
+            cloudflare_free_tier_only=True,
+            groq_free_tier_only=False,
+        )
+        fake_response = MagicMock()
+        fake_response.raise_for_status.return_value = None
+        fake_response.json.return_value = {"result": {"text": "I'm okay"}}
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("backend.main.get_settings", return_value=safe_settings):
+            with patch("backend.main.httpx.AsyncClient", return_value=fake_client):
+                with TestClient(app) as client:
+                    response = client.post(
+                        "/api/transcribe",
+                        files={"file": ("voice-checkin.webm", b"test audio", "audio/webm")},
+                    )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["transcript"], "I'm okay")
+        self.assertEqual(response.json()["provider"], "CLOUDFLARE")
+        request = fake_client.post.await_args
+        self.assertIn("/ai/run/@cf/openai/whisper-large-v3-turbo", request.args[0])
+        self.assertEqual(request.kwargs["json"]["task"], "transcribe")
+        self.assertEqual(
+            base64.b64decode(request.kwargs["json"]["audio"]),
+            b"test audio",
+        )
+
+    def test_transcription_is_disabled_without_free_tier_provider(self):
+        safe_settings = Settings(_env_file=None, gemini_enabled=False)
+        with patch("backend.main.get_settings", return_value=safe_settings):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/transcribe",
+                    files={"file": ("voice-checkin.webm", b"test audio", "audio/webm")},
+                )
+        self.assertEqual(response.status_code, 503)
 
     def test_websocket_invalid_frame_simulation_and_disconnect(self):
         safe_settings = Settings(_env_file=None, gemini_enabled=False)

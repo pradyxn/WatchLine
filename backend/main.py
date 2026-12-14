@@ -96,45 +96,136 @@ async def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024
+CLOUDFLARE_WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo"
+GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+
+
 @app.post("/api/transcribe")
 async def transcribe_voice_checkin(file: UploadFile = File(...)) -> dict:
-    """Optional Groq Whisper fallback; only enabled with explicit free-tier confirmation."""
+    """Transcribe a short, consented voice check-in using configured free-tier providers."""
     settings = get_settings()
-    if not (settings.groq_free_tier_only and settings.groq_api_key.strip()):
-        raise HTTPException(status_code=503, detail="Groq Whisper is not configured in free-tier-only mode.")
-    allowed_types = {"audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/flac"}
+    cloudflare_ready = bool(
+        settings.cloudflare_free_tier_only
+        and settings.cloudflare_account_id.strip()
+        and settings.cloudflare_api_token.strip()
+    )
+    groq_ready = bool(settings.groq_free_tier_only and settings.groq_api_key.strip())
+    providers = (["CLOUDFLARE"] if cloudflare_ready else []) + (["GROQ"] if groq_ready else [])
+    if not providers:
+        raise HTTPException(
+            status_code=503,
+            detail="No speech transcription provider is configured with free-tier-only confirmation.",
+        )
+
+    allowed_types = {
+        "audio/webm", "audio/ogg", "audio/wav", "audio/x-wav",
+        "audio/mpeg", "audio/mp4", "audio/m4a", "audio/flac",
+    }
     content_type = (file.content_type or "").split(";", 1)[0].lower()
     if content_type not in allowed_types:
+        await file.close()
         raise HTTPException(status_code=415, detail="Unsupported audio format.")
-    audio_bytes = await file.read(25 * 1024 * 1024 + 1)
-    if not audio_bytes or len(audio_bytes) > 25 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Audio must be between 1 byte and 25 MB.")
+
+    audio_bytes = await file.read(MAX_VOICE_AUDIO_BYTES + 1)
+    if not audio_bytes or len(audio_bytes) > MAX_VOICE_AUDIO_BYTES:
+        await file.close()
+        raise HTTPException(status_code=413, detail="Audio must be between 1 byte and 4 MB.")
+
+    last_status: Optional[int] = None
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                data={
-                    "model": "whisper-large-v3-turbo",
-                    "language": "en",
-                    "response_format": "json",
-                    "temperature": "0",
-                    "prompt": "WatchLine fall safety check-in. Common phrases: I am okay, I am good, I am fine, I am alright, I am not okay, I am hurt, I fell, I need help, help me, call my family, alert my emergency contact, call emergency services.",
-                },
-                files={"file": (file.filename or "voice-checkin.webm", audio_bytes, content_type)},
-            )
-            response.raise_for_status()
-            payload = response.json()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status == 429:
-            raise HTTPException(status_code=429, detail="Groq Whisper free-tier limit reached.") from exc
-        raise HTTPException(status_code=502, detail=f"Groq Whisper returned HTTP {status}.") from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Groq Whisper is temporarily unavailable.") from exc
+            for provider in providers:
+                try:
+                    if provider == "CLOUDFLARE":
+                        encoded_audio = base64.b64encode(audio_bytes).decode("ascii")
+                        url = (
+                            "https://api.cloudflare.com/client/v4/accounts/"
+                            f"{settings.cloudflare_account_id}/ai/run/{CLOUDFLARE_WHISPER_MODEL}"
+                        )
+                        response = await client.post(
+                            url,
+                            headers={"Authorization": f"Bearer {settings.cloudflare_api_token}"},
+                            json={
+                                "audio": encoded_audio,
+                                "task": "transcribe",
+                                "language": "en",
+                                "initial_prompt": (
+                                    "WatchLine safety check-in. Phrases may include: I'm okay, "
+                                    "I'm good, I'm fine, I'm not okay, I fell, I need help, "
+                                    "help me, alert my family, or call emergency services."
+                                ),
+                            },
+                        )
+                    else:
+                        response = await client.post(
+                            "https://api.groq.com/openai/v1/audio/transcriptions",
+                            headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                            data={
+                                "model": GROQ_WHISPER_MODEL,
+                                "language": "en",
+                                "response_format": "json",
+                                "temperature": "0",
+                                "prompt": (
+                                    "WatchLine fall safety check-in. Common phrases: I am okay, "
+                                    "I am good, I am fine, I am alright, I am not okay, I am hurt, "
+                                    "I fell, I need help, help me, call my family, alert my "
+                                    "emergency contact, call emergency services."
+                                ),
+                            },
+                            files={
+                                "file": (
+                                    file.filename or "voice-checkin.webm",
+                                    audio_bytes,
+                                    content_type,
+                                )
+                            },
+                        )
+
+                    response.raise_for_status()
+                    payload = response.json()
+                    result = payload.get("result", payload) if isinstance(payload, dict) else {}
+                    transcript = (
+                        str(result.get("text") or "").strip()
+                        if isinstance(result, dict)
+                        else ""
+                    )
+                    if transcript:
+                        return {
+                            "transcript": transcript,
+                            "provider": provider,
+                            "model": (
+                                CLOUDFLARE_WHISPER_MODEL
+                                if provider == "CLOUDFLARE"
+                                else GROQ_WHISPER_MODEL
+                            ),
+                        }
+                    logger.warning("Voice transcription provider returned no transcript: provider=%s", provider)
+                except httpx.HTTPStatusError as exc:
+                    last_status = exc.response.status_code
+                    logger.warning(
+                        "Voice transcription provider failed: provider=%s status=%s",
+                        provider,
+                        last_status,
+                    )
+                except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                    logger.warning(
+                        "Voice transcription provider failed: provider=%s error=%s",
+                        provider,
+                        type(exc).__name__,
+                    )
     finally:
         await file.close()
-    return {"transcript": str(payload.get("text") or "").strip(), "provider": "GROQ", "model": "whisper-large-v3-turbo"}
+
+    if last_status == 429:
+        raise HTTPException(
+            status_code=429,
+            detail="Configured free-tier speech transcription providers are rate-limited. Use the response buttons.",
+        )
+    raise HTTPException(
+        status_code=502,
+        detail="Speech transcription is temporarily unavailable. Use the response buttons.",
+    )
 
 @app.get("/health")
 async def health() -> dict:
