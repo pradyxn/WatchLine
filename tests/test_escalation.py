@@ -113,6 +113,35 @@ class EscalationManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.state, STATE_VOICE_CHECK_1)
         await manager.reset()
 
+    async def test_everyday_affirmative_and_help_phrases_are_recognized(self):
+        manager, _events = self.create_manager()
+        manager.state = STATE_VOICE_CHECK_1
+        result = await manager.on_voice_result("I'm good", is_final=True, now_mono=1.0)
+        self.assertEqual(result, "AFFIRMATIVE")
+        self.assertEqual(manager.state, STATE_MONITORING)
+
+        for phrase in ("call help", "call for help", "I'm not good", "send help"):
+            manager.state = STATE_VOICE_CHECK_1
+            result = await manager.on_voice_result(phrase, is_final=True, now_mono=2.0)
+            self.assertEqual(result, "HELP_CONFIRMATION")
+            self.assertEqual(manager.state, STATE_VOICE_ESCALATION)
+            await manager.reset()
+
+    async def test_alert_my_family_is_explicit_dispatch_only_in_simulation_test(self):
+        manager, events = self.create_manager()
+        manager.simulation_mode = True
+        manager.state = STATE_VOICE_CHECK_1
+        result = await manager.on_voice_result(
+            "Alert my family",
+            is_final=True,
+            now_mono=1.0,
+        )
+        await manager._dispatch_task
+        self.assertEqual(result, "DIRECT_DISPATCH")
+        self.assertEqual(manager.state, STATE_DISPATCHED)
+        self.assertEqual(events[-1].dispatch_status, "SIMULATION_SUPPRESSED")
+        await manager.close()
+
     async def test_reset_cancels_dispatch_task(self):
         manager, _events = self.create_manager()
         started = asyncio.Event()

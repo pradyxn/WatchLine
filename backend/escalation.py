@@ -29,9 +29,9 @@ AFFIRMATIVE_RE = re.compile(
 )
 
 HELP_NEEDED_RE = re.compile(
-    r"\b(i'?m\s+not\s+(?:okay|ok|fine|alright)|"
-    r"i\s+am\s+not\s+(?:okay|ok|fine|alright)|"
-    r"not\s+(?:okay|ok|fine|alright)|"
+    r"\b(i'?m\s+not\s+(?:okay|ok|fine|good|alright|safe)|"
+    r"i\s+am\s+not\s+(?:okay|ok|fine|good|alright|safe)|"
+    r"not\s+(?:okay|ok|fine|good|alright|safe)|"
     r"i\s+fell|i\s+need\s+help|need\s+help|help\s+me|"
     r"i'?m\s+(?:hurt|injured)|i\s+am\s+(?:hurt|injured)|"
     r"need\s+assistance|help)\b",
