@@ -1,170 +1,66 @@
-# WatchLine — Fall Detection & Activity Monitor
+# WatchLine — Assistive Fall Detection & Activity Monitoring Prototype
 
-WatchLine is an **assistive prototype**, not a certified medical device or emergency-response service. It cannot guarantee that every fall will be detected. Do not use it instead of supervision, medical care, or a monitored alarm system.
+WatchLine is a **local assistive prototype**, not a certified medical device or emergency-response system. It can miss falls and can produce false alerts. Do not rely on it as the sole way to request help.
 
-## How it works
+The current application sends camera JPEG frames over its WebSocket to the FastAPI backend, where MediaPipe PoseLandmarker and a conservative pose/motion heuristic produce real-time activity scores. Optional cloud vision (Groq Qwen Vision → Cloudflare Workers AI → Gemini) can analyse sampled frames when configured. This is not yet browser-only on-device vision: the backend receives camera frames even when cloud vision is disabled. A strict no-frame-upload mode remains an outstanding privacy migration. Provider failover is sequential, rate-limited, and uses three temporally spaced frames for providers with a three-image limit. Paid OpenAI API inference is intentionally not configured. Alert snapshots are sent to external destinations only when those destinations are configured and a user or timeout escalation path reaches dispatch.
 
-| Stage | Runs where | What happens |
-| --- | --- | --- |
-| Camera | Browser | `getUserMedia` shows the preview. Video stays in the browser. |
-| Stage 1 — BlazePose | Browser (MediaPipe Tasks Vision, WebAssembly) | BlazePose extracts 33 pose landmarks at about 4 FPS. GPU is used when available, with CPU fallback. |
-| Temporal activity classifier | Server (Python) | A 20-second rolling window of landmark samples produces eight heuristic confidence values, a posture, a dominant activity and a classifier status. |
-| Stage 2 — cloud analysis (optional) | Server → free-tier provider | Only landmark telemetry and derived motion features are sent. No images are sent. Providers are tried in order: Groq → Cloudflare Workers AI → Gemini. |
-| Stage 3 — escalation | Server + browser voice | Fall review, voice check, escalation countdown, optional alert delivery. |
-| Transport | WebSocket | `pose_frame` goes up, `activity_result` and the other events come down. |
+## Requirements
 
-The backend never accepts raw camera frames. A `frame` message is rejected with a `privacy` diagnostic error.
+- Python 3.12
+- On Linux, install dependencies using `uv pip install --system -r requirements.txt --override vercel-overrides.txt` so MediaPipe uses headless OpenCV (the Windows PowerShell commands below continue to use the standard desktop OpenCV wheel).
+- Node.js 20+ (only needed for the standalone camera-framing tests)
+- Chrome or Edge recommended for camera, Web Speech API, and MediaRecorder fallback support
+- Camera permission; microphone permission is requested when voice interaction begins. Browser speech recognition is primary in Chrome and Edge. Opera's inconsistent Web Speech recognition is bypassed; WatchLine uses the short-recording Whisper fallback instead. Cloudflare Workers AI Whisper is tried first when `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_FREE_TIER_ONLY=true` are configured; Groq Whisper is an optional secondary provider when its own free-tier flag and key are configured.
 
-The eight activity classes are SITTING, STANDING, WALKING, USING AN OBJECT, LYING / RESTING, POSSIBLE FALL · REVIEW, UNCLEAR / OTHER and NO PERSON VISIBLE. Their scores are **heuristic confidences from landmark geometry**, not calibrated probabilities. When no person is detected, NO PERSON VISIBLE is 100%. When a person is detected, it is 0%.
-
-## Privacy modes
-
-**LOCAL_ONLY (default).** BlazePose, motion analysis and activity classification stay on the machine. Nothing is sent to a cloud service. Gemini is not called even when a key is configured.
-
-**CLOUD_ASSISTED.** The app sends the same structured landmark samples to the first available free-tier provider and uses its response as a second opinion. Video is still never sent. Switch modes with the buttons in the top bar; the choice is shown in the diagnostics panel. A provider flag such as `GROQ_FREE_TIER_ONLY` is an operator confirmation, not a guarantee that the vendor will not bill. Keep every provider account on its free plan.
-
-Network traffic that always exists:
-
-- The page loads fonts from Google Fonts. Without network access the browser falls back to local fonts.
-- MediaPipe WebAssembly and the pose model are served by this app (`/static/vendor/`, `/models/`), not by a CDN.
-- Browser speech recognition may send audio to the browser vendor's speech service. Speech is not processed locally by WatchLine. Chrome and Edge are the supported browsers; other browsers get a typed-answer fallback.
-- In CLOUD_ASSISTED mode, landmark JSON goes to one free-tier provider (Groq, Cloudflare Workers AI, or Gemini).
-
-## Windows setup (PowerShell)
-
-Use Python 3.11 or 3.12.
+## Setup on Windows PowerShell
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Edit `.env` locally. Do not commit it and do not paste keys into logs, screenshots or chat.
+Edit `.env` only when you intentionally enable optional integrations. To use Groq as the primary vision provider, create a free Groq account and set `GROQ_API_KEY` plus `GROQ_FREE_TIER_ONLY=true`. To add Cloudflare as the second provider, use a Cloudflare Workers **Free** account, set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_FREE_TIER_ONLY=true`. Keep `GEMINI_FREE_TIER_ONLY=true`; Gemini is the final fallback and requires `GEMINI_ENABLED=true` plus a real `GEMINI_API_KEY`. Set `AI_PROVIDER_ORDER=groq,cloudflare,gemini`. Do not upgrade Groq to Developer or Cloudflare Workers to Paid: those plans can bill usage. The boolean `*_FREE_TIER_ONLY` flags are explicit operator confirmations, not billing-enforcement APIs. Cloudflare Workers AI's Free plan includes 10,000 Neurons per day; the Whisper large-v3-turbo model uses 46.63 Neurons per audio minute. On the Workers Free plan, requests beyond the daily allocation fail; on Workers Paid, usage beyond the allocation is billable. Keep the account on Workers Free and do not add a paid plan if zero spend is required. The environment flag alone cannot prevent charges on a paid account. The dashboard therefore marks provider cost as uncertain (`+ ?`) rather than claiming a verified zero-cost request. OpenAI API inference is excluded to maintain the no-spend requirement. Webhook and Twilio destinations are optional and can incur charges if configured. Never commit `.env`.
 
-Start the server:
+The eight dashboard rows now update from a conservative pose/motion heuristic on each processed frame, even when no cloud vision provider is configured. These are heuristic confidence scores, not calibrated medical probabilities. A detected person with an incomplete upper-body crop is shown as `UNCLEAR / OTHER` rather than `NO PERSON VISIBLE`; object use is not inferred from pose alone. A rapid descent plus torso rotation is required for `POSSIBLE FALL · REVIEW`; a stable horizontal pose alone is treated as `LYING / RESTING`. Optional provider results enrich the narrative, while the deterministic pose heuristic drives the local fall state machine. Simulation scores remain explicitly labelled.
+
+For Vercel, configure provider credentials as encrypted environment variables for the intended deployment targets, then redeploy. Set the `*_FREE_TIER_ONLY` confirmation flags only after checking each provider account remains on its free plan. Do not put keys in Git, browser variables, screenshots, or chat. `/health` lists only providers whose keys and free-tier confirmation flags are present. A configured provider is not considered verified until a real request succeeds.
+
+## Run locally
 
 ```powershell
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --ws-max-size 6000000
 ```
 
-Open <http://localhost:8000> in Chrome or Edge.
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The server binds to loopback by default and does not expose the dashboard to the LAN.
 
-## Linux / macOS setup
+Click **START** and allow camera access. The default preview and outgoing frames show the full source image; aspect ratio is preserved and unused canvas space is letterboxed. Keep head and feet inside the framing guide, move the camera farther back, raise it to roughly waist/chest height, or use a wider-angle camera if needed. Software cannot change the lens field of view. Use the camera selector if multiple cameras are available.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-cp .env.example .env
-```
+The outgoing sampling rate remains 4 frames per second at 640×360. The 8 activity rows remain visible in the dashboard. **SIMULATE FALL** exercises the voice/escalation UI and is explicitly isolated from webhook/Twilio delivery.
 
-On a **headless Linux host** the GUI OpenCV wheel that MediaPipe depends on fails with `libGL.so.1: cannot open shared object file`. Run:
-
-```bash
-bash scripts/install-headless-linux.sh
-```
-
-Then start the server:
-
-```bash
-python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
-```
-
-## Configuration
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PRIVACY_MODE` | `LOCAL_ONLY` | Starting privacy mode. |
-| `AI_PROVIDER_ORDER` | `groq,cloudflare,gemini` | Free-tier provider order. |
-| `GROQ_API_KEY` | empty | Optional Groq key. |
-| `GROQ_MODEL` | `qwen/qwen3.8-27b` | Groq model id. |
-| `GROQ_FREE_TIER_ONLY` | `false` | Operator confirmation that the Groq account is on the free plan. |
-| `CLOUDFLARE_ACCOUNT_ID` | empty | Optional Cloudflare account id. |
-| `CLOUDFLARE_API_TOKEN` | empty | Optional Cloudflare API token. |
-| `CLOUDFLARE_MODEL` | `@cf/google/gemma-4-26b-a4b-it` | Workers AI model id. |
-| `CLOUDFLARE_FREE_TIER_ONLY` | `false` | Operator confirmation that Workers Free is active. |
-| `GEMINI_ENABLED` | `false` | Allows cloud landmark analysis. |
-| `GEMINI_FREE_TIER_ONLY` | `true` | Operator confirmation that the Gemini project is on the free tier. |
-| `SESSION_SNAPSHOT_MAX_AGE_SEC` | `600` | Oldest browser-held snapshot accepted on reconnect. |
-| `GEMINI_API_KEY` | empty | Required for cloud analysis. A blank or example value is treated as UNCONFIGURED. |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model id. |
-| `GEMINI_INPUT_COST_PER_1M` | `0.75` | Cost estimate input rate. Set both rates to 0 for a free-tier project. |
-| `GEMINI_OUTPUT_COST_PER_1M` | `3.75` | Cost estimate output rate. |
-| `GEMINI_TIMEOUT_SEC` | `30` | Per-request timeout. |
-| `GEMINI_MAX_RETRIES` | `1` | Retries for transient errors only (rate limit, 503, timeout). |
-| `ALERT_WEBHOOK_URL` | empty | Optional POST target for the escalation payload. |
-| `TWILIO_*` | empty | Optional SMS delivery. All five values are needed. |
-
-`gemini-3.8-flash` supports structured output and text input. Check the official Gemini API model list before changing the id. WatchLine never switches to another paid model on its own.
-
-`/health` reports `model_ready`, `gemini_status`, `privacy_mode`, `alert_delivery_configured`, `vision_runtime: browser_blazepose` and `raw_frames_accepted: false`.
-
-## Controls
-
-- **Start monitoring** — asks for camera access, loads BlazePose, opens the WebSocket and starts sampling at about 4 FPS. It will not start twice.
-- **Stop monitoring** — stops sampling, cancels speech, releases the camera and closes the session.
-- **Simulate fall** — builds a synthetic standing → collapse → lying landmark sequence, runs the real classifier on it, and drives the real escalation state machine. The result is labelled `is_simulated` and external delivery is always suppressed until Reset.
-- **Reset** — clears the landmark window, scores, timers, cost and escalation state.
-- **Local only / Cloud assist** — switches privacy mode.
-- **Full frame / Guide / Camera / Fullscreen** — display and device controls.
-- **Typed answer** — appears during a voice check when speech recognition is unavailable or the microphone was denied.
-
-### Escalation thresholds
-
-MONITORING → FALL_REVIEW when the fall score is 45–74.9. → VOICE_CHECK_1 when it is 75 or higher, or when two consecutive readings are 45 or higher. FALL_REVIEW confirms once after one second. VOICE_CHECK_1 speaks "Are you okay?" and listens for eight seconds. No answer escalates when the fall score is 45 or higher or lying/resting is 50 or higher. VOICE_ESCALATION has a server-side 15-second countdown; a family request only targets the family contact, never emergency services. DISPATCHED sends through the configured webhook or Twilio. RECOVERED needs standing + walking + sitting at 65 or higher and a fall score below 20.
-
-## WebSocket protocol
-
-Client → server: `session_start`, `session_resume`, `session_stop`, `pose_frame`, `inference_error`, `voice_result`, `manual_response`, `voice_timeout`, `simulate_fall`, `reset`, `set_privacy_mode`, `client_diagnostics`.
-
-Server → client: `session_status`, `session_resumed`, `session_expired`, `action_ack`, `telemetry_tick`, `activity_result`, `vlm_status`, `vlm_result`, `escalation_update`, `voice_prompt`, `diagnostic_error`.
-
-Every server message carries a monotonic `seq`. The browser drops messages at or below the last sequence it saw. `simulate_fall`, `reset`, `session_stop` and `set_privacy_mode` accept an `action_id` and answer with `action_ack` (`SUCCESS` or `FAILED`). A repeated `action_id` is acknowledged again but not executed twice.
-
-### Session resume
-
-Vercel can end a WebSocket when the function reaches its 300-second limit. The browser keeps a stable session id and the last validated snapshot (escalation state, countdown remaining, scores, counters, privacy mode) in `sessionStorage`. On reconnect it sends `session_resume` with that snapshot. The server validates every field, restores the state, re-arms the remaining countdown, and continues the sequence above the last one the browser saw. A stale or malformed snapshot gets `session_expired` and a fresh session.
-
-Limits: the server keeps no durable session store. A dispatch that was in flight is not repeated after a reconnect; it is reported as `INTERRUPTED_BY_RECONNECT`. Closing the browser or clearing site storage ends the session, and monitoring stops. This is not a substitute for a monitored alarm service.
-
-## Tests
+## Verification
 
 ```powershell
 python -m compileall -q backend tests
 python -m unittest discover -s tests -v
-node --check static/camera-framing.js
-node --test tests/test_camera_framing.js
-node --test tests/test_frontend_contract.js
+node --check static/app.js
+node --test tests/test_camera_framing.mjs
 ```
 
-The Node syntax check for the ES modules needs a `.mjs` copy:
+CI additionally validates HTTP routes, a WebSocket exchange/disconnect, and MediaPipe model initialization. No live Gemini request or external alert is part of automated verification.
 
-```powershell
-Copy-Item static/app.js app.mjs
-node --check app.mjs
-Remove-Item app.mjs
-```
+## Deploy to Vercel
 
-## Troubleshooting
+The repository root includes `app.py`, which exports the FastAPI ASGI application for Vercel, and `.python-version`, which pins Python 3.12. `vercel.json` sets the function maximum duration to 300 seconds. Enable Fluid Compute for the project because the monitoring endpoint uses a WebSocket. Vercel closes each WebSocket when its function reaches the maximum duration; the browser reconnects automatically, creating a fresh monitoring session, so in-memory session counters and timers restart after reconnection.
 
-| Symptom | Fix |
-| --- | --- |
-| "Camera not started" and no prompt | Open the page from `http://localhost:8000` or HTTPS. Check the browser camera permission for the site. |
-| BlazePose failed to load | Check `/health` for `model_ready`. Confirm `models/pose_landmarker_lite.task` exists. Check the browser console for WebAssembly errors. |
-| Bars stay on "—" | No pose samples yet. Press Start monitoring and stand inside the frame. |
-| "No person visible" while you are visible | The body must fill enough of the frame. Move back or widen the view, and use the Guide outline. |
-| Voice check does not listen | Use Chrome or Edge and allow the microphone. Otherwise type the answer in the box that appears. |
-| `libGL.so.1` on Linux | Run `bash scripts/install-headless-linux.sh`. |
-| Gemini shows UNCONFIGURED | `GEMINI_ENABLED=true` and a real `GEMINI_API_KEY` are both required, and the mode must be Cloud assist. |
+Configure optional integrations as Vercel environment variables rather than committing credentials. Gemini remains disabled unless `GEMINI_ENABLED=true` and a real `GEMINI_API_KEY` are deliberately configured. Webhook and Twilio settings are also optional.
 
-## Limitations
+## Privacy and safety
 
-- Activity labels from landmarks alone are approximate. USING AN OBJECT is a weak signal and stays below 10% because pose has no object evidence.
-- A fall is inferred from a rapid hip descent that ends horizontal. A slow, controlled lowering is not treated as a fall.
-- Emergency delivery needs a configured provider and explicit authorization. Tests and simulations never send real alerts.
-- Cloud provider model ids and free-tier limits can change. WatchLine reports a provider as configured, not verified, until a real request succeeds.
-- Session resume depends on the browser-held snapshot. It cannot survive a cleared browser storage or a lost client.
+- Video is not persisted to disk and no analytics upload is configured.
+- Optional vision analysis sends sampled camera frames to the selected third-party provider (Groq, Cloudflare, or Google); enable only providers whose data-use terms you accept. Free-tier use does not mean the provider does not receive the images.
+- Webhook/Twilio delivery is opt-in and can fail. The dashboard reports provider acceptance rather than claiming delivery to a recipient.
+- Use simulation to test the interface. Simulation never calls external alert providers.
+- The model outputs activity estimates, not calibrated medical probabilities. Validate on representative data before any real-world use.
