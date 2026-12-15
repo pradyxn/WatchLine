@@ -3,181 +3,96 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0A0C0D" />
-  <meta name="description" content="WatchLine — on-device fall detection and activity monitoring." />
-  <title>WatchLine — Fall Detection &amp; Activity Monitor</title>
+  <meta name="theme-color" content="#000000" />
+  <meta name="description" content="Local assistive fall-detection prototype with camera-based activity monitoring." />
+  <title>WatchLine | Fall Detection &amp; Activity Telemetry</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@500&family=JetBrains+Mono:wght@400;500;700&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true"></span>
-        <span class="brand-text">
-          <span class="brand-name">WatchLine</span>
-          <span class="brand-sub">Fall detection &amp; activity monitor</span>
-        </span>
+  <div class="split-viewport">
+    <section class="camera-pane is-full-frame" id="cameraPane" aria-label="Camera preview and controls">
+      <video id="cameraVideo" autoplay playsinline muted aria-label="Live camera preview"></video>
+      <canvas id="samplerCanvas" width="640" height="360" hidden></canvas>
+
+      <div class="control-pill" role="toolbar" aria-label="Monitoring controls">
+        <button id="btnStartStop" type="button" class="pill-btn" aria-pressed="false">START</button>
+        <button id="btnSimFall" type="button" class="pill-btn">SIMULATE FALL</button>
+        <button id="btnReset" type="button" class="pill-btn">RESET</button>
       </div>
 
-      <div class="topbar-right">
-        <span class="chip" id="connectionChip" data-state="idle">
-          <span class="dot" aria-hidden="true"></span>
-          <span id="connectionText">Offline</span>
-        </span>
-        <span class="chip chip-state" id="stateChip" data-state="monitoring">Monitoring</span>
-        <div class="segmented" role="group" aria-label="Privacy mode">
-          <button type="button" class="seg is-active" id="btnPrivacyLocal" aria-pressed="true">
-            Local only
-          </button>
-          <button type="button" class="seg" id="btnPrivacyCloud" aria-pressed="false">
-            Cloud assist
-          </button>
+      <div class="camera-setup-panel" aria-label="Camera setup">
+        <div class="camera-select-row">
+          <label for="cameraSelect">CAMERA</label>
+          <select id="cameraSelect" disabled>
+            <option value="">Default camera</option>
+          </select>
+        </div>
+        <label class="camera-option" for="fullFrameToggle">
+          <input id="fullFrameToggle" type="checkbox" checked />
+          <span>Show full camera frame</span>
+        </label>
+        <label class="camera-option" for="mirrorPreviewToggle">
+          <input id="mirrorPreviewToggle" type="checkbox" checked />
+          <span>Mirror preview (analysis stays unmirrored)</span>
+        </label>
+        <p class="framing-guide">
+          Keep your full body, including head and feet, inside the guide. Place the camera farther away and at waist-to-chest height. For a wider view, use a wide-angle camera; software cannot change the lens field of view.
+        </p>
+      </div>
+
+      <div id="modeStatus" class="mode-status" role="status" aria-live="polite">LOCAL · IDLE</div>
+      <div id="voiceCaption" class="voice-caption" aria-live="polite" hidden></div>
+      <section id="voiceResponseControls" class="voice-response-panel" aria-label="Fall response controls" hidden>
+        <p id="voiceResponseStatus" class="voice-response-status" role="status" aria-live="polite">VOICE RESPONSE REQUIRED</p>
+        <div class="voice-response-actions">
+          <button id="btnVoiceOkay" type="button" class="pill-btn">I'M OKAY</button>
+          <button id="btnVoiceHelp" type="button" class="pill-btn">I NEED HELP</button>
+          <button id="btnVoiceDispatch" type="button" class="pill-btn is-danger">CALL EMERGENCY SERVICES</button>
+        </div>
+      </section>
+      <details class="diagnostics-panel">
+        <summary>DIAGNOSTICS</summary>
+        <pre id="diagnosticsOutput">Waiting for runtime diagnostics...</pre>
+      </details>
+    </section>
+
+    <main class="telemetry-pane">
+      <p class="safety-notice">ASSISTIVE PROTOTYPE · NOT A CERTIFIED MEDICAL OR EMERGENCY-RESPONSE SYSTEM · FALLS MAY BE MISSED</p>
+      <div class="narrative-banner">
+        <p id="narrativeText" class="narrative-text is-muted" aria-live="polite">AWAITING CAMERA STREAM...</p>
+      </div>
+
+      <div class="telemetry-strip">
+        <div class="metric-col">
+          <span class="metric-label">TIME</span>
+          <span id="metricTime" class="metric-value">000 S</span>
+        </div>
+        <div class="metric-col">
+          <span class="metric-label">FRAMES</span>
+          <span id="metricFrames" class="metric-value">0000</span>
+        </div>
+        <div class="metric-col">
+          <span class="metric-label">EST. COST / USD</span>
+          <span id="metricCost" class="metric-value">$0.000000</span>
         </div>
       </div>
-    </header>
 
-    <main class="layout">
-      <section class="stage" id="cameraPane" aria-label="Camera preview">
-        <video id="cameraVideo" autoplay playsinline muted aria-label="Live camera preview"></video>
+      <div id="barsContainer" class="bars-container" role="list" aria-label="Activity confidence rankings">
+        <!-- Eight persistent rows are created once in app.js. -->
+      </div>
 
-        <div class="stage-empty" id="stageEmpty">
-          <p class="stage-empty-title">Camera is off</p>
-          <p class="stage-empty-body">
-            Press Start monitoring. BlazePose runs in this browser. Video never leaves the device.
-          </p>
-        </div>
-
-        <div class="framing-guide" id="framingGuide" hidden aria-hidden="true">
-          <span>Keep head, hands and feet inside the guide</span>
-        </div>
-
-        <div class="stage-top">
-          <span class="live" id="liveBadge" data-state="off">
-            <span class="live-dot" aria-hidden="true"></span>Live
-          </span>
-          <span class="stage-chip" id="cameraChip">Camera off</span>
-          <span class="stage-chip" id="micChip">Mic idle</span>
-        </div>
-
-        <div class="voice-caption" id="voiceCaption" hidden aria-live="polite"></div>
-
-        <div class="stage-bottom">
-          <div class="controls">
-            <button type="button" class="btn btn-primary" id="btnStartStop" aria-pressed="false">
-              Start monitoring
-            </button>
-            <button type="button" class="btn" id="btnSimFall" aria-describedby="simNote">
-              Simulate fall
-            </button>
-            <button type="button" class="btn" id="btnReset">Reset</button>
-            <p class="sim-note" id="simNote">Simulated events never send a real alert.</p>
-          </div>
-          <div class="stage-options">
-            <label class="opt" for="fullFrameToggle">
-              <input type="checkbox" id="fullFrameToggle" checked /> Full frame
-            </label>
-            <label class="opt" for="framingGuideToggle">
-              <input type="checkbox" id="framingGuideToggle" /> Guide
-            </label>
-            <label class="opt opt-select" for="cameraSelect">
-              <span>Camera</span>
-              <select id="cameraSelect" aria-label="Select camera">
-                <option value="">Default</option>
-              </select>
-            </label>
-            <button type="button" class="btn btn-ghost" id="btnFullscreen">Fullscreen</button>
-          </div>
-        </div>
-
-        <div class="camera-status" id="cameraStatus" role="status" aria-live="polite">
-          Camera not started · Allow access to begin
-        </div>
-      </section>
-
-      <section class="console" aria-label="Monitoring dashboard">
-        <div class="state-block" id="stateBlock" data-state="monitoring">
-          <p class="state-eyebrow">Monitoring state</p>
-          <p class="state-value" id="stateValue">Monitoring</p>
-          <p class="narrative" id="narrativeText">Waiting for camera.</p>
-        </div>
-
-        <div class="metrics" aria-label="Session telemetry">
-          <div class="metric">
-            <span class="metric-label">Time</span>
-            <span class="metric-value" id="metricTime">000 s</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Frames</span>
-            <span class="metric-value" id="metricFrames">0000</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Est. cost / USD</span>
-            <span class="metric-value" id="metricCost">0.000000</span>
-          </div>
-        </div>
-
-        <div class="ladder-head">
-          <h2>Activity confidence</h2>
-          <span class="chip" id="classifierChip" data-state="waiting">Waiting</span>
-        </div>
-        <div class="bars" id="barsContainer" role="list" aria-label="Activity confidence scores"></div>
-
-        <div class="readouts">
-          <div class="readout">
-            <span>Dominant</span>
-            <strong id="dominantValue">—</strong>
-          </div>
-          <div class="readout">
-            <span>Posture</span>
-            <strong id="postureValue">—</strong>
-          </div>
-          <div class="readout">
-            <span>Fall score</span>
-            <strong id="fallValue">—</strong>
-          </div>
-          <div class="readout">
-            <span>AI provider</span>
-            <strong id="providerValue">Local only</strong>
-          </div>
-        </div>
-
-        <div class="manual-response" id="manualResponse" hidden>
-          <label for="manualInput">Voice unavailable or no microphone? Type the answer.</label>
-          <div class="manual-row">
-            <input
-              type="text"
-              id="manualInput"
-              autocomplete="off"
-              placeholder="I'm okay / help / alert my family"
-            />
-            <button type="button" class="btn" id="btnManualSend">Send</button>
-          </div>
-        </div>
-
-        <details class="diagnostics" id="diagnosticsPanel">
-          <summary>Diagnostics</summary>
-          <pre id="diagnosticsOutput">Waiting for runtime diagnostics…</pre>
-        </details>
-
-        <footer class="console-footer">
-          <span class="footer-text" id="footerText">Idle / 0 ms</span>
-          <span class="footer-note">
-            Assistive prototype. Not a certified medical or emergency system.
-          </span>
-        </footer>
-      </section>
+      <footer class="footer-diagnostic">
+        <span id="footerText" class="footer-text">IDLE / 0 MS</span>
+      </footer>
     </main>
-
-    <div class="toasts" id="toastRegion" aria-live="polite"></div>
   </div>
 
-  <script src="/static/camera-framing.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>
